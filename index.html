@@ -139,7 +139,7 @@ footer a{color:var(--stamp)}
 <script>
 {
 const $ = id => document.getElementById(id);
-const VERSION = '2026-12-23.12';
+const VERSION = '2026-12-23.13';
 $('ver').textContent = 'Version ' + VERSION + '.';
 // Diagnostics: the last few frames, kept so "Send to Claude" can share what the reader saw.
 const DIAG = { mode: '', frames: [], result: null, blob: null, report: '', crop: null };
@@ -362,7 +362,9 @@ function parse(text) {
   // then any leftover month-day, 12/28/26-style date or 4-digit year.
   const clean = up
     .replace(new RegExp('\\b' + DATE_WORDS + '\\b\\s*[:.]?\\s*((' + MONTHS + ')[A-Z]*\\.?\\s?\\d{1,2}(,?\\s?(20)?\\d{2}\\b)?|\\d{1,2}[\\s\\/.-]\\d{1,2}([\\s\\/.-](20)?\\d{2}\\b)?)?', 'g'), ' ')
-    .replace(new RegExp('\\b(' + MONTHS + ')[A-Z]*\\.?\\s?\\d{1,2}(,?\\s?\\d{2,4})?', 'g'), ' ')
+    // month and day, plus a year only if it's 4 digits (2027) or 2 digits: a 3-digit pack day
+    // after a date (JAN 09 345) must survive
+    .replace(new RegExp('\\b(' + MONTHS + ')[A-Z]*\\.?\\s?\\d{1,2}\\b(,?\\s?(20\\d\\d|\\d\\d)\\b)?', 'g'), ' ')
     .replace(/\b\d{1,2}[\/.-]\d{1,2}([\/.-]\d{2,4})?\b/g, ' ')
     .replace(/\b20\d\d\b/g, ' ')
     // a packing time like 15:05 (often printed right after the pack day: 028 15:05)
