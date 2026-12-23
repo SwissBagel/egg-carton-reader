@@ -139,7 +139,7 @@ footer a{color:var(--stamp)}
 <script>
 {
 const $ = id => document.getElementById(id);
-const VERSION = '2026-12-23.6';
+const VERSION = '2026-12-23.7';
 $('ver').textContent = 'Version ' + VERSION + '.';
 // Diagnostics: the last few frames, kept so "Send to Claude" can share what the reader saw.
 const DIAG = { mode: '', frames: [], result: null, blob: null, report: '', crop: null };
@@ -285,7 +285,7 @@ function findText(src, sx, sy, sw, sh) {
   const xs = [], ys = [];
   for (let y = 2; y < h - 2; y++) for (let x = 2; x < w - 2; x++) if (ink[y * w + x]) { xs.push(x); ys.push(y); }
   const full = [sx, sy, sw, sh, Math.min(1400, Math.max(800, sw))];
-  if (xs.length < 40) return full;
+  if (xs.length < Math.max(40, w * h * 0.004)) return null;   // paper texture alone isn't text
   xs.sort((a, b) => a - b); ys.sort((a, b) => a - b);
   const q = (arr, f) => arr[Math.floor(f * (arr.length - 1))];
   let x0 = q(xs, 0.02), x1 = q(xs, 0.98), y0 = q(ys, 0.02), y1 = q(ys, 0.98);
@@ -350,13 +350,13 @@ function parse(text) {
     const x = T[i];
     if (at < 0 || !x || !x.other || x.other.length !== 3 || !/\d/.test(x.other)) return;
     const d = x.other.replace(/[OQDILTZSBGA]/g, c => LOOKALIKE[c]);
-    if (/^\d{3}$/.test(d) && +d >= 1 && +d <= 366) T[i] = { day: d };
+    if (/^\d{3}$/.test(d) && +d >= 1 && +d <= 366) T[i] = { day: d, repaired: true };
   });
   const juls = [];
   T.forEach((x, i) => {
     if (!x.day) return;
     const near = at >= 0 && (i === at - 1 || i === at + 1);
-    juls.push([x.day, near || x.glued ? 3 : 1]);
+    juls.push([x.day, x.repaired ? 2 : near || x.glued ? 3 : 1]);
   });
   return { plant, juls, printed: pr ? pr[0].replace(/\s+/g, ' ') : null, text: up.replace(/\s+/g, ' ').trim() };
 }
@@ -364,7 +364,10 @@ function parse(text) {
 // Reads one crop at a few blur sizes and adds each pass's findings to `tally`.
 async function readRegion(src, sx, sy, sw, sh, width, sizes, tally, label) {
   const w = await getWorker();
-  [sx, sy, sw, sh, width] = findText(src, sx, sy, sw, sh);
+  const found = findText(src, sx, sy, sw, sh);
+  // No ink in the box: nothing to read. Live frames are skipped without the slow text reader.
+  if (!found && tally.skipEmpty) { tally.empty = true; return ''; }
+  [sx, sy, sw, sh, width] = found || [sx, sy, sw, sh, Math.min(1400, Math.max(800, sw))];
   const gray = grayOf(src, sx, sy, sw, sh, width);
   const rec = { label: label || '', at: new Date(), crop: thumb(src, sx, sy, sw, sh),
     rect: [sx, sy, sw, sh].map(Math.round), passes: [] };
@@ -450,16 +453,33 @@ function frameCrop() {
 // Each frame is read at two blur sizes (alternating pairs, so four sizes are covered every two
 // frames). Points from the last four frames are added up; the scan ends when one day clearly leads.
 const PAIRS = [[1, 0], [2, 1]];
+// How sharp a region is (variance of the Laplacian on a small greyscale copy).
+function sharpness(src, sx, sy, sw, sh) {
+  const { g, w, h } = grayOf(src, sx, sy, sw, sh, 320);
+  let n = 0, sum = 0, sq = 0;
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x, l = 4 * g[i] - g[i-1] - g[i+1] - g[i-w] - g[i+w];
+    n++; sum += l; sq += l * l;
+  }
+  return n ? sq / n - (sum / n) ** 2 : 0;
+}
 async function loop() {
-  const recent = []; let f = 0;
+  const recent = []; let f = 0, maxSharp = 0;
+  DIAG.started = performance.now(); DIAG.read = 0; DIAG.blurry = 0; DIAG.empty = 0;
   while (scanning && video) {
     if (!video.videoWidth) { await new Promise(r => setTimeout(r, 150)); continue; }
     try {
       const [sx, sy, sw, sh] = frameCrop();
       DIAG.video = video.videoWidth + 'x' + video.videoHeight;
-      const t = newTally();
+      // Skip frames much blurrier than the sharpest seen so far (the camera is still focusing or moving).
+      const sh2 = sharpness(video, sx, sy, sw, sh);
+      maxSharp = Math.max(maxSharp * 0.98, sh2);
+      if (sh2 < maxSharp * 0.45) { DIAG.blurry++; status('Focusing\u2026 hold steady.'); await new Promise(r => setTimeout(r, 80)); continue; }
+      const t = newTally(); t.skipEmpty = true;
       await readRegion(video, sx, sy, sw, sh, 1000, PAIRS[f++ % 2], t, 'live frame ' + f);
       if (!scanning) return;
+      if (t.empty) { DIAG.empty++; status('Looking for the printed code\u2026'); await new Promise(r => setTimeout(r, 80)); continue; }
+      DIAG.read++;
       recent.push(t); if (recent.length > 4) recent.shift();
       const sum = newTally();
       recent.forEach(x => {
@@ -486,6 +506,8 @@ function prepareDiag() {
   L.push('Egg carton reader diagnostics', 'Version: ' + VERSION, 'When: ' + new Date().toString(),
     'Mode: ' + DIAG.mode, 'Device: ' + navigator.userAgent, 'Screen: ' + screen.width + 'x' + screen.height + ' @' + devicePixelRatio);
   if (DIAG.video) L.push('Video: ' + DIAG.video);
+  if (DIAG.mode === 'live' && DIAG.started) L.push('Scan: ' + ((performance.now() - DIAG.started) / 1000).toFixed(1) + ' s, ' +
+    DIAG.read + ' frames read, ' + DIAG.blurry + ' skipped as blurry, ' + DIAG.empty + ' skipped with no text in the box');
   const r = DIAG.result;
   L.push('Result: ' + (r ? 'day ' + r.jul + ' (' + r.n + ' pts, runner-up ' + r.second + ', ' + r.hits + ' passes)' + (r.plant ? ', plant ' + r.plant : '') : 'none accepted'), '');
   DIAG.frames.forEach((f, i) => {
