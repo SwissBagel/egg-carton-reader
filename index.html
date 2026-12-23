@@ -139,7 +139,7 @@ footer a{color:var(--stamp)}
 <script>
 {
 const $ = id => document.getElementById(id);
-const VERSION = '2026-12-23.8';
+const VERSION = '2026-12-23.9';
 $('ver').textContent = 'Version ' + VERSION + '.';
 // Diagnostics: the last few frames, kept so "Send to Claude" can share what the reader saw.
 const DIAG = { mode: '', frames: [], result: null, blob: null, report: '', crop: null };
@@ -235,8 +235,9 @@ async function getWorker() {
 
 // Carton codes are printed as separate ink dots. Blurring merges the dots into strokes,
 // then a black-and-white threshold (Otsu) gives clean text. Several blur sizes are tried.
-function grayOf(src, sx, sy, sw, sh, width) {
-  const w = Math.round(width), h = Math.max(1, Math.round(sh * width / sw));
+// stretch > 1 widens the image without making it taller, for squeezed (condensed) print.
+function grayOf(src, sx, sy, sw, sh, width, stretch = 1) {
+  const w = Math.round(width * stretch), h = Math.max(1, Math.round(sh * width / sw));
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   const x = c.getContext('2d', { willReadFrequently: true });
   x.drawImage(src, sx, sy, sw, sh, 0, 0, w, h);
@@ -410,11 +411,15 @@ async function readRegion(src, sx, sy, sw, sh, width, sizes, tally, label) {
     rect: [sx, sy, sw, sh].map(Math.round), passes: [] };
   DIAG.frames.push(rec); if (DIAG.frames.length > 6) DIAG.frames.shift();
   let text = '';
-  for (const k of sizes) {
-    const r = k, bw = binarize(gray, r);
+  const wide = {};
+  for (const sz of sizes) {
+    // a pass is a blur size, or [blur, stretch]: e.g. [1, 1.6] reads squeezed print 1.6x wider
+    const [k, st] = Array.isArray(sz) ? sz : [sz, 1];
+    const g2 = st === 1 ? gray : (wide[st] = wide[st] || grayOf(src, sx, sy, sw, sh, width, st));
+    const r = k, bw = binarize(g2, r);
     const { data } = await w.recognize(bw);
     const p = parse(data.text || '');
-    rec.passes.push({ k, r, img: thumb(bw, 0, 0, bw.width, bw.height), raw: (data.text || '').trim(), juls: p.juls, plant: p.plant });
+    rec.passes.push({ k: st === 1 ? k : k + ' x' + st, r, img: thumb(bw, 0, 0, bw.width, bw.height), raw: (data.text || '').trim(), juls: p.juls, plant: p.plant });
     if (p.text.length > text.length) text = p.text;
     if (p.plant) tally.plants[p.plant] = (tally.plants[p.plant] || 0) + 1;
     tally.printed = tally.printed || p.printed;
@@ -489,7 +494,7 @@ function frameCrop() {
 
 // Each frame is read at two blur sizes (alternating pairs, so four sizes are covered every two
 // frames). Points from the last four frames are added up; the scan ends when one day clearly leads.
-const PAIRS = [[1, 0], [2, 1]];
+const PAIRS = [[1, 0], [2, 1], [[1, 1.6], 1]];
 // How sharp a region is (variance of the Laplacian on a small greyscale copy).
 function sharpness(src, sx, sy, sw, sh) {
   const { g, w, h } = grayOf(src, sx, sy, sw, sh, 320);
@@ -513,7 +518,7 @@ async function loop() {
       maxSharp = Math.max(maxSharp * 0.98, sh2);
       if (sh2 < maxSharp * 0.45) { DIAG.blurry++; status('Focusing\u2026 hold steady.'); await new Promise(r => setTimeout(r, 80)); continue; }
       const t = newTally(); t.skipEmpty = true;
-      await readRegion(video, sx, sy, sw, sh, 1000, PAIRS[f++ % 2], t, 'live frame ' + f);
+      await readRegion(video, sx, sy, sw, sh, 1000, PAIRS[f++ % PAIRS.length], t, 'live frame ' + f);
       if (!scanning) return;
       if (t.empty) { DIAG.empty++; status('Looking for the printed code\u2026'); await new Promise(r => setTimeout(r, 80)); continue; }
       DIAG.read++;
@@ -605,7 +610,7 @@ $('photo').addEventListener('change', async e => {
   status('Reading the photo\u2026');
   try {
     const t = newTally();
-    seen(await readRegion(img, 0, 0, img.naturalWidth, img.naturalHeight, Math.min(1600, img.naturalWidth), [0, 1, 2], t, 'whole photo'));
+    seen(await readRegion(img, 0, 0, img.naturalWidth, img.naturalHeight, Math.min(1600, img.naturalWidth), [0, 1, 2, [1, 1.6]], t, 'whole photo'));
     let r = decide(t, 3);
     if (!r || r.unsure) {
       // A busy photo reads better in strips: overlapping bands, each enlarged to full width.
@@ -632,7 +637,7 @@ $('view').addEventListener('click', async e => {
   status('Reading that line\u2026');
   try {
     const t = newTally();
-    seen(await readRegion(photoImg, 0, sy, nw, Math.min(band, nh - sy), 1000, [0, 1, 2], t, 'tapped band'));
+    seen(await readRegion(photoImg, 0, sy, nw, Math.min(band, nh - sy), 1000, [0, 1, 2, [1, 1.6]], t, 'tapped band'));
     const r = decide(t, 2);
     if (r && !r.unsure) accept(r); else prepareDiag(), status('Still no 3-digit pack day there. Try a closer photo, or type it below.', true);
   } catch (err) { status(err.message || 'The text reader stopped.', true); }
