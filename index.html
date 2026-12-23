@@ -267,43 +267,71 @@ function binarize({ g, w, h }, r) {
 }
 
 const DIGITISH = { O: '0', Q: '0', D: '0', I: '1', L: '1', T: '1', Z: '2', S: '5', B: '8', G: '6' };
+const MONTHS = 'JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC';
+const DATE_WORDS = '(EXP(IRES?)?|SELL\\s*BY|BEST\\s*(BY|BEFORE|IF\\s*USED\\s*BY)|USE\\s*BY|BB|BBD)';
 function parse(text) {
   const up = text.toUpperCase().replace(/[|]/g, '1');
-  const toks = up.split(/[\s:]+/).filter(Boolean).map(t => {
+  const pr = up.match(new RegExp('\\b' + DATE_WORDS + '\\s*[:.]?\\s*((' + MONTHS + ')\\s?\\d{1,2}|\\d{1,2}[\\/.-]\\d{1,2}([\\/.-]\\d{2,4})?)'));
+  // Numbers that belong to a printed calendar date must never pass for the pack day:
+  // drop a date word and everything after it up to the plant code or the end of the line,
+  // then any leftover month-day, 12/28/26-style date or 4-digit year.
+  const clean = up
+    .replace(new RegExp('\\b' + DATE_WORDS + '\\b.*?(?=\\bP\\s?-?\\s?\\d{4}\\b|$)', 'gm'), ' ')
+    .replace(new RegExp('\\b(' + MONTHS + ')[A-Z]*\\.?\\s?\\d{1,2}(,?\\s?\\d{2,4})?', 'g'), ' ')
+    .replace(/\b\d{1,2}[\/.-]\d{1,2}([\/.-]\d{2,4})?\b/g, ' ')
+    .replace(/\b20\d\d\b/g, ' ');
+  const toks = clean.split(/[\s:]+/).filter(Boolean).map(t => {
     const digits = (t.match(/\d/g) || []).length;
     return digits >= 2 ? t.replace(/[OQDILTZSBG]/g, c => DIGITISH[c]) : t;
   });
-  let plant = null, juls = [];
-  toks.forEach((t, i) => {
-    const pm = t.match(/^P-?(\d{4})(\d{3})?$/) || (t === 'P' && /^\d{4}$/.test(toks[i+1] || '') && [0, toks[i+1]]);
-    if (pm) { plant = 'P' + pm[1]; if (pm[2]) juls.push(pm[2]); return; }
-    if (/^\d{3}$/.test(t) && +t >= 1 && +t <= 366 && !(i > 0 && /^P-?$/.test(toks[i-1]))) juls.push(t);
-  });
-  const MONTHS = 'JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC';
-  const pr = up.match(new RegExp('\\b(EXP|SELL BY|BEST BY|USE BY|BB)\\s*[:.]?\\s*((' + MONTHS + ')\\s?\\d{1,2}|\\d{1,2}\\/\\d{1,2}(\\/\\d{2,4})?)\\b'));
+  // juls: [day, weight]. A day printed right after the plant code (P1970 174) is the
+  // carton's pack date almost every time, so it counts three times as much as a stray number.
+  let plant = null; const juls = [];
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    let pm = t.match(/^P-?(\d{4})(\d{3})?$/);
+    if (!pm && /^P-?$/.test(t) && /^\d{4}$/.test(toks[i+1] || '')) { pm = [0, toks[i+1]]; i++; }
+    if (pm) {
+      plant = 'P' + pm[1];
+      const next = pm[2] || (/^\d{3}$/.test(toks[i+1] || '') ? toks[++i] : null);
+      if (next && +next >= 1 && +next <= 366) juls.push([next, 3]);
+      continue;
+    }
+    if (/^\d{3}$/.test(t) && +t >= 1 && +t <= 366) juls.push([t, 1]);
+  }
   return { plant, juls, printed: pr ? pr[0].replace(/\s+/g, ' ') : null, text: up.replace(/\s+/g, ' ').trim() };
 }
 
-// Runs a few blur sizes over one crop and votes. Returns the best guess and how many passes agreed.
-async function readRegion(src, sx, sy, sw, sh, width) {
+// Reads one crop at a few blur sizes and adds each pass's findings to `tally`.
+async function readRegion(src, sx, sy, sw, sh, width, sizes, tally) {
   const w = await getWorker();
   const gray = grayOf(src, sx, sy, sw, sh, width);
-  const votes = {}, plants = {}; let printed = null, text = '';
-  const rs = [0, 1, 2, 3].map(k => Math.max(1, Math.round(width / 1000 * [2, 3, 4, 6][k])));
-  for (const r of rs) {
-    const { data } = await w.recognize(binarize(gray, r));
+  let text = '';
+  for (const k of sizes) {
+    const { data } = await w.recognize(binarize(gray, Math.max(1, Math.round(width / 1000 * k))));
     const p = parse(data.text || '');
     if (p.text.length > text.length) text = p.text;
-    if (p.plant) plants[p.plant] = (plants[p.plant] || 0) + 1;
-    printed = printed || p.printed;
-    new Set(p.juls).forEach(j => votes[j] = (votes[j] || 0) + 1);
+    if (p.plant) tally.plants[p.plant] = (tally.plants[p.plant] || 0) + 1;
+    tally.printed = tally.printed || p.printed;
+    const best = {};
+    p.juls.forEach(([j, wt]) => best[j] = Math.max(best[j] || 0, wt));
+    for (const j in best) tally.votes[j] = (tally.votes[j] || 0) + best[j];
   }
-  const ranked = Object.entries(votes).sort((a, b) => b[1] - a[1] || score(b[0]) - score(a[0]));
-  const plant = Object.entries(plants).sort((a, b) => b[1] - a[1])[0];
-  return { jul: ranked[0] ? ranked[0][0] : null, n: ranked[0] ? ranked[0][1] : 0, only: ranked.length === 1, plant: plant ? plant[0] : null, printed, text };
+  tally.text = text || tally.text;
+  return text;
 }
+const newTally = () => ({ votes: {}, plants: {}, printed: null, text: '' });
 // Prefer a pack date from the last ~4 months when the votes tie.
-const score = j => { const d = +j, age = (dayOfYear(today()) - d + 366) % 366; return age <= 120 ? 1 : 0; };
+const score = j => { const age = (dayOfYear(today()) - +j + 366) % 366; return age <= 120 ? 1 : 0; };
+// The leading day, if it is clearly ahead: at least `need` points and twice the runner-up.
+function decide(t, need) {
+  const r = Object.entries(t.votes).sort((a, b) => b[1] - a[1] || score(b[0]) - score(a[0]));
+  if (!r.length) return null;
+  const [jul, n] = r[0], second = r[1] ? r[1][1] : 0;
+  const plant = Object.entries(t.plants).sort((a, b) => b[1] - a[1])[0];
+  const out = { jul, n, plant: plant ? plant[0] : null, printed: t.printed, text: t.text };
+  return n >= need && n >= 2 * second ? out : Object.assign(out, { unsure: true });
+}
 
 function accept(r) {
   status(''); seen('');
@@ -311,7 +339,7 @@ function accept(r) {
 }
 
 // ---- live camera ----
-let stream = null, video = null, scanning = false, last = null;
+let stream = null, video = null, scanning = false;
 function stopLive() {
   scanning = false;
   if (stream) stream.getTracks().forEach(t => t.stop());
@@ -331,8 +359,9 @@ $('liveBtn').addEventListener('click', async () => {
   $('view').append(video, fr);
   await video.play().catch(() => {});
   $('liveBtn').textContent = 'Stop';
+  $('view').scrollIntoView({ behavior: 'smooth', block: 'center' });
   status('Hold the printed line inside the box, steady and well lit\u2026');
-  last = null; scanning = true; loop();
+  scanning = true; loop();
 });
 
 // The part of the video under the dashed box, allowing for object-fit: cover.
@@ -343,19 +372,31 @@ function frameCrop() {
   return [(fr.left - el.left - ox) / s, (fr.top - el.top - oy) / s, fr.width / s, fr.height / s];
 }
 
+// Each frame is read at two blur sizes (alternating pairs, so four sizes are covered every two
+// frames). Points from the last four frames are added up; the scan ends when one day clearly leads.
+const PAIRS = [[3, 4], [2, 6]];
 async function loop() {
+  const recent = []; let f = 0;
   while (scanning && video) {
-    if (!video.videoWidth) { await new Promise(r => setTimeout(r, 200)); continue; }
+    if (!video.videoWidth) { await new Promise(r => setTimeout(r, 150)); continue; }
     try {
       const [sx, sy, sw, sh] = frameCrop();
-      const r = await readRegion(video, sx, sy, sw, sh, 1000);
+      const t = newTally();
+      await readRegion(video, sx, sy, sw, sh, 1000, PAIRS[f++ % 2], t);
       if (!scanning) return;
-      seen(r.text);
-      if (r.jul && (r.n >= 2 || r.jul === last)) { stopLive(); accept(r); return; }
-      last = r.jul;
-      status(r.jul ? 'Checking ' + r.jul + '\u2026 hold steady.' : 'Looking for the 3-digit pack day\u2026');
+      recent.push(t); if (recent.length > 4) recent.shift();
+      const sum = newTally();
+      recent.forEach(x => {
+        for (const j in x.votes) sum.votes[j] = (sum.votes[j] || 0) + x.votes[j];
+        for (const p in x.plants) sum.plants[p] = (sum.plants[p] || 0) + x.plants[p];
+        sum.printed = x.printed || sum.printed;
+      });
+      sum.text = t.text;
+      seen(t.text);
+      const d = decide(sum, 4);
+      if (d && !d.unsure) { stopLive(); accept(d); return; }
+      status(d ? 'Checking ' + d.jul + '\u2026 hold steady.' : 'Looking for the 3-digit pack day\u2026');
     } catch (e) { stopLive(); status(e.message || 'The text reader stopped. Type the number below.', true); return; }
-    await new Promise(r => setTimeout(r, 250));
   }
 }
 
@@ -371,9 +412,19 @@ $('photo').addEventListener('change', async e => {
   $('view').append(img); photoImg = img;
   status('Reading the photo\u2026');
   try {
-    const r = await readRegion(img, 0, 0, img.naturalWidth, img.naturalHeight, Math.min(1600, img.naturalWidth));
-    seen(r.text);
-    if (r.jul && (r.n >= 2 || r.only)) accept(r);
+    const t = newTally();
+    seen(await readRegion(img, 0, 0, img.naturalWidth, img.naturalHeight, Math.min(1600, img.naturalWidth), [2, 3, 4, 6], t));
+    let r = decide(t, 3);
+    if (!r || r.unsure) {
+      // A busy photo reads better in strips: overlapping bands, each enlarged to full width.
+      const nw = img.naturalWidth, nh = img.naturalHeight, band = nh * 0.2;
+      for (let y = 0; y + band <= nh + 1 && (!r || r.unsure); y += band / 2) {
+        status('Looking more closely… ' + Math.round(y / nh * 100) + '%');
+        await readRegion(img, 0, y, nw, Math.min(band, nh - y), 1000, [1.5, 2.5], t);
+        r = decide(t, 3);
+      }
+    }
+    if (r && !r.unsure) accept(r);
     else status('Tap the printed line in the photo to read just that part, or type the number below.', true);
   } catch (err) { status(err.message || 'The text reader stopped. Type the number below.', true); }
 });
@@ -388,9 +439,10 @@ $('view').addEventListener('click', async e => {
   const band = nh * 0.14, sy = Math.max(0, y - band / 2);
   status('Reading that line\u2026');
   try {
-    const r = await readRegion(photoImg, 0, sy, nw, Math.min(band, nh - sy), 1000);
-    seen(r.text);
-    if (r.jul) accept(r); else status('Still no 3-digit pack day there. Try a closer photo, or type it below.', true);
+    const t = newTally();
+    seen(await readRegion(photoImg, 0, sy, nw, Math.min(band, nh - sy), 1000, [2, 3, 4, 6], t));
+    const r = decide(t, 2);
+    if (r && !r.unsure) accept(r); else status('Still no 3-digit pack day there. Try a closer photo, or type it below.', true);
   } catch (err) { status(err.message || 'The text reader stopped.', true); }
 });
 }
