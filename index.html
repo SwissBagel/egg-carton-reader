@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Egg carton reader</title>
+<meta name="description" content="Point your phone camera at the code stamped on an egg carton to get the pack date and when to throw the eggs away.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Egg reader">
+<meta name="theme-color" content="#e4ddcb">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e4ddcb,#1b1a17);--card:light-dark(#f6f2e9,#26241f);--ink:light-dark(#1f2c4a,#e8e4da);--soft:light-dark(#5b6478,#a9a69c);--stamp:light-dark(#2d4a86,#8fb0ec);--line:light-dark(#cfc6ae,#3a372f);--bad:light-dark(#a03b22,#ef8a6f);--ok:light-dark(#2f6b3a,#8fd19c)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+h1,h2{line-height:1.05;margin:0}
+button,input{font:inherit;font-size:16px}
+button{min-height:44px;border-radius:12px;border:0;padding:0 18px;font-weight:600;cursor:pointer}
+button:focus-visible,input:focus-visible,label:focus-within{outline:3px solid var(--stamp);outline-offset:2px}
+.wrap{max-width:560px;margin:0 auto;padding:20px 16px 40px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header h1{font-size:34px;font-weight:800}
+header p{color:var(--soft);margin:6px 0 18px}
+.cups{display:flex;gap:10px;justify-content:center;margin-bottom:12px}
+.cups span{width:38px;height:22px;border-radius:0 0 22px 22px;background:var(--line)}
+.scan{background:var(--card);border-radius:20px;padding:14px;box-shadow:0 14px 34px -22px #0007}
+.view{position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:light-dark(#d6cdb6,#12110f);display:grid;place-items:center;touch-action:manipulation}
+.view video,.view img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.view img{object-fit:contain;background:#000}
+.frame{position:absolute;left:6%;right:6%;top:36%;height:28%;border:3px dashed var(--stamp);border-radius:12px;pointer-events:none;box-shadow:0 0 0 999px #0005}
+.hint{position:relative;text-align:center;color:var(--soft);padding:0 30px;font-size:15px}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.btns>*{flex:1 1 150px}
+.pri{background:var(--stamp);color:light-dark(#fff,#10172a)}
+.sec{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px var(--line)}
+label.sec{display:grid;place-items:center;min-height:44px;border-radius:12px;font-weight:600;cursor:pointer;position:relative}
+label.sec input{position:absolute;width:1px;height:1px;opacity:0}
+#status{min-height:24px;margin:10px 2px 0;color:var(--soft);font-size:15px}
+#status.err{color:var(--bad)}
+#seen{font-size:13.5px;color:var(--soft);margin:2px 2px 0;overflow-wrap:anywhere}
+</style>
+<div class="wrap">
+<header>
+  <div class="cups" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+  <h1>Egg carton reader</h1>
+  <p>Point at the code stamped on the carton's end, like <b>P1970 174</b>. The 3-digit number is the day the eggs were packed.</p>
+</header>
+
+<section class="scan" aria-label="Scan the carton">
+  <div class="view" id="view"><div class="hint" id="hint">Tap <b>Scan with camera</b> and hold the printed line inside the box.</div></div>
+  <div class="btns">
+    <button class="pri" id="liveBtn">Scan with camera</button>
+    <label class="sec">Use a photo<input id="photo" type="file" accept="image/*"></label>
+  </div>
+  <p id="status" role="status"></p>
+  <p id="seen"></p>
+</section>
+
+<style>
+.result{margin-top:18px;background:var(--card);border-radius:20px;padding:20px}
+.result[hidden],.row[hidden],.hist[hidden]{display:none}
+.result .day{font-size:15px;color:var(--soft)}
+.result h2{font-size:40px;font-weight:800;color:var(--stamp);margin:2px 0 4px}
+.row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.row .k{color:var(--soft)}
+.row .v{font-weight:600}
+.row.toss{margin-top:8px;border:2px solid var(--bad);border-radius:12px;padding:12px 14px}
+.row.toss .k,.row.toss .v{color:var(--bad)}
+.age{display:inline-block;margin-top:6px;padding:4px 12px;border-radius:99px;font-weight:600;font-size:15px}
+.age.good{background:light-dark(#dcefdc,#1f3523);color:var(--ok)}
+.age.warn{background:light-dark(#f6e6c4,#3b3220);color:light-dark(#7a5300,#f1c56b)}
+.age.bad{background:light-dark(#f4d6cc,#40221a);color:var(--bad)}
+.read{font-size:14px;color:var(--soft);margin-top:12px}
+.read code{background:var(--bg);padding:2px 6px;border-radius:6px;overflow-wrap:anywhere}
+.note{font-size:13.5px;color:var(--soft);margin:14px 0 0}
+</style>
+<section class="result" id="result" hidden aria-live="polite">
+  <div class="day" id="rDay"></div>
+  <h2 id="rDate"></h2>
+  <span class="age" id="rAge"></span>
+  <div style="margin-top:12px">
+    <div class="row"><span class="k">Packed (day <span id="rJul"></span>)</span><span class="v" id="rPacked"></span></div>
+    <div class="row"><span class="k">Best quality through</span><span class="v" id="rBest"></span></div>
+    <div class="row" id="rPlantRow" hidden><span class="k">Plant number</span><span class="v" id="rPlant"></span></div>
+    <div class="row" id="rPrintedRow" hidden><span class="k">Date printed on carton</span><span class="v" id="rPrinted"></span></div>
+    <div class="row toss"><span class="k">Throw away after</span><span class="v" id="rToss"></span></div>
+  </div>
+  <p class="read" id="rRead" hidden></p>
+  <p class="note">Check the number matches the carton. Based on FDA and USDA guidance: raw eggs kept at 40°F (4°C) or colder stay safe about 3 to 5 weeks after packing. Still crack and smell each egg. A sulfur or off smell means toss it, whatever the date says.</p>
+</section>
+
+<style>
+.manual{margin-top:18px;padding:4px 2px}
+.manual h2{font-size:20px;font-weight:800;margin-bottom:8px}
+.manual form{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+.manual label{display:grid;gap:4px;font-size:14px;color:var(--soft);flex:1 1 110px}
+.manual input{min-height:44px;border-radius:12px;border:2px solid var(--line);background:var(--card);color:var(--ink);padding:0 12px}
+.manual button{flex:1 1 110px}
+.hist{margin-top:22px}
+.hist h2{font-size:20px;font-weight:800;margin-bottom:6px}
+.hist ul{list-style:none;margin:0;padding:0}
+.hist li{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.hist li span:last-child{color:var(--soft)}
+footer{margin-top:26px;font-size:13.5px;color:var(--soft)}
+footer a{color:var(--stamp)}
+</style>
+<section class="manual">
+  <h2>Or type the code</h2>
+  <form id="form">
+    <label>Pack day (001–366)<input id="day" inputmode="numeric" maxlength="3" placeholder="174" autocomplete="off"></label>
+    <label>Year<input id="year" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+    <button class="pri" type="submit">Decode</button>
+  </form>
+</section>
+<section class="hist" id="hist" hidden>
+  <h2>Recent cartons</h2>
+  <ul id="histList"></ul>
+</section>
+<footer>Reading happens on your phone; photos aren't uploaded anywhere. Add this page to your Home Screen from Safari's Share menu to open it like an app.</footer>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const WD = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const MO = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const status = (t, err) => { $('status').textContent = t || ''; $('status').className = err ? 'err' : ''; };
+const seen = t => { $('seen').textContent = t ? 'Seeing: \u201c' + t + '\u201d' : ''; };
+const today = () => { const d = new Date(); d.setHours(0,0,0,0); return d; };
+const isLeap = y => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+const dayOfYear = d => Math.round((d - new Date(d.getFullYear(),0,1)) / 864e5) + 1;
+const fmt = d => WD[d.getDay()].slice(0,3) + ', ' + MO[d.getMonth()].slice(0,3) + ' ' + d.getDate() + ', ' + d.getFullYear();
+const plus = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+// A pack date is in the past: a day number later than today's means last year.
+const guessYear = day => { const t = today(); return day > dayOfYear(t) ? t.getFullYear() - 1 : t.getFullYear(); };
+$('year').value = today().getFullYear();
+
+function show(day, year, extra) {
+  day = parseInt(day, 10); year = parseInt(year, 10);
+  const max = isLeap(year) ? 366 : 365;
+  if (!(day >= 1 && day <= max)) { status('The pack day has to be between 001 and ' + max + ' for ' + year + '.', true); return false; }
+  const packed = new Date(year, 0, day);
+  const age = Math.round((today() - packed) / 864e5);
+  $('rDay').textContent = WD[packed.getDay()];
+  $('rDate').textContent = MO[packed.getMonth()] + ' ' + packed.getDate() + ', ' + year;
+  $('rJul').textContent = String(day).padStart(3,'0');
+  $('rPacked').textContent = fmt(packed);
+  $('rBest').textContent = fmt(plus(packed, 21));
+  $('rToss').textContent = fmt(plus(packed, 35));
+  const a = $('rAge');
+  if (age < 0) { a.textContent = 'Packed in the future? Check the year.'; a.className = 'age warn'; }
+  else if (age <= 21) { a.textContent = 'Packed ' + age + (age === 1 ? ' day' : ' days') + ' ago · fresh'; a.className = 'age good'; }
+  else if (age <= 35) { a.textContent = 'Packed ' + age + ' days ago · use soon'; a.className = 'age warn'; }
+  else { a.textContent = 'Packed ' + age + ' days ago · past the toss date'; a.className = 'age bad'; }
+  const ex = extra || {};
+  $('rPlantRow').hidden = !ex.plant; $('rPlant').textContent = ex.plant || '';
+  $('rPrintedRow').hidden = !ex.printed; $('rPrinted').textContent = ex.printed || '';
+  if (ex.text) { $('rRead').hidden = false; $('rRead').replaceChildren('Read from the carton: ', Object.assign(document.createElement('code'), { textContent: ex.text })); }
+  else $('rRead').hidden = true;
+  $('result').hidden = false;
+  $('day').value = String(day).padStart(3,'0'); $('year').value = year;
+  remember({ day, year, plant: ex.plant || '' });
+  $('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  return true;
+}
+
+$('form').addEventListener('submit', e => {
+  e.preventDefault();
+  const d = $('day').value.trim();
+  if (!/^\d{1,3}$/.test(d)) { status('Type the 3-digit number from the carton, like 174.', true); return; }
+  if (show(d, $('year').value.trim() || guessYear(+d))) status('');
+});
+
+// ---- recent cartons (this phone only) ----
+const KEY = 'egg-reader-history';
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
+function remember(item) {
+  let h = load().filter(x => !(x.day === item.day && x.year === item.year));
+  h.unshift({ ...item, at: Date.now() });
+  try { localStorage.setItem(KEY, JSON.stringify(h.slice(0, 6))); } catch {}
+  drawHist();
+}
+function drawHist() {
+  const h = load();
+  $('hist').hidden = !h.length;
+  $('histList').replaceChildren(...h.map(x => {
+    const li = document.createElement('li');
+    const a = document.createElement('span'); a.textContent = 'Day ' + String(x.day).padStart(3,'0') + (x.plant ? ' · ' + x.plant : '');
+    const b = document.createElement('span'); b.textContent = 'toss after ' + fmt(plus(new Date(x.year, 0, x.day), 35));
+    li.append(a, b); return li;
+  }));
+}
+drawHist();
+
+// ---- text reading on the phone (Tesseract) ----
+let worker = null;
+async function getWorker() {
+  if (worker) return worker;
+  if (!window.Tesseract) throw new Error('The text reader didn\u2019t load. Check your connection, or type the number below.');
+  status('Loading the text reader (first time only)\u2026');
+  // If the reader's files can't be fetched, createWorker can hang, so give up after a minute.
+  const made = Tesseract.createWorker('eng', 1, {
+    langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int',
+    errorHandler: () => {},
+  });
+  const w = await Promise.race([made, new Promise((_, no) => setTimeout(() => no(new Error('The text reader couldn\u2019t load. Check your connection, or type the number below.')), 60000))]);
+  worker = w;
+  await worker.setParameters({
+    tessedit_char_whitelist: 'P0123456789-:/ ABCDEFGHIJKLMNOPQRSTUVWXYZ',
+    tessedit_pageseg_mode: '6',
+  });
+  return worker;
+}
+
+// Carton codes are printed as separate ink dots. Blurring merges the dots into strokes,
+// then a black-and-white threshold (Otsu) gives clean text. Several blur sizes are tried.
+function grayOf(src, sx, sy, sw, sh, width) {
+  const w = Math.round(width), h = Math.max(1, Math.round(sh * width / sw));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(src, sx, sy, sw, sh, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+  for (let i = 0; i < g.length; i++) g[i] = d[i*4] * 0.299 + d[i*4+1] * 0.587 + d[i*4+2] * 0.114;
+  return { g, w, h };
+}
+function boxBlur(src, w, h, r) {
+  const tmp = new Float32Array(src.length), out = new Float32Array(src.length);
+  for (let y = 0; y < h; y++) { let s = 0, n = 0; const o = y * w;
+    for (let x = -r; x < w + r; x++) {
+      if (x + r < w && x + r >= 0) { s += src[o + x + r]; n++; }
+      if (x - r - 1 >= 0 && x - r - 1 < w) { s -= src[o + x - r - 1]; n--; }
+      if (x >= 0 && x < w) tmp[o + x] = s / n;
+    } }
+  for (let x = 0; x < w; x++) { let s = 0, n = 0;
+    for (let y = -r; y < h + r; y++) {
+      if (y + r < h && y + r >= 0) { s += tmp[(y + r) * w + x]; n++; }
+      if (y - r - 1 >= 0 && y - r - 1 < h) { s -= tmp[(y - r - 1) * w + x]; n--; }
+      if (y >= 0 && y < h) out[y * w + x] = s / n;
+    } }
+  return out;
+}
+function binarize({ g, w, h }, r) {
+  let b = r > 0 ? boxBlur(boxBlur(g, w, h, r), w, h, r) : g;
+  const hist = new Array(256).fill(0);
+  for (const v of b) hist[Math.min(255, v | 0)]++;
+  let sum = 0; for (let t = 0; t < 256; t++) sum += t * hist[t];
+  let wb = 0, sb = 0, best = 0, th = 128;
+  for (let t = 0; t < 256; t++) {
+    wb += hist[t]; if (!wb) continue; const wf = b.length - wb; if (!wf) break;
+    sb += t * hist[t]; const d = sb / wb - (sum - sb) / wf, v = wb * wf * d * d;
+    if (v > best) { best = v; th = t; }
+  }
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d'), img = x.createImageData(w, h);
+  for (let i = 0; i < b.length; i++) { const v = b[i] > th ? 255 : 0; img.data[i*4] = img.data[i*4+1] = img.data[i*4+2] = v; img.data[i*4+3] = 255; }
+  x.putImageData(img, 0, 0);
+  return c;
+}
+
+const DIGITISH = { O: '0', Q: '0', D: '0', I: '1', L: '1', T: '1', Z: '2', S: '5', B: '8', G: '6' };
+function parse(text) {
+  const up = text.toUpperCase().replace(/[|]/g, '1');
+  const toks = up.split(/[\s:]+/).filter(Boolean).map(t => {
+    const digits = (t.match(/\d/g) || []).length;
+    return digits >= 2 ? t.replace(/[OQDILTZSBG]/g, c => DIGITISH[c]) : t;
+  });
+  let plant = null, juls = [];
+  toks.forEach((t, i) => {
+    const pm = t.match(/^P-?(\d{4})(\d{3})?$/) || (t === 'P' && /^\d{4}$/.test(toks[i+1] || '') && [0, toks[i+1]]);
+    if (pm) { plant = 'P' + pm[1]; if (pm[2]) juls.push(pm[2]); return; }
+    if (/^\d{3}$/.test(t) && +t >= 1 && +t <= 366 && !(i > 0 && /^P-?$/.test(toks[i-1]))) juls.push(t);
+  });
+  const MONTHS = 'JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC';
+  const pr = up.match(new RegExp('\\b(EXP|SELL BY|BEST BY|USE BY|BB)\\s*[:.]?\\s*((' + MONTHS + ')\\s?\\d{1,2}|\\d{1,2}\\/\\d{1,2}(\\/\\d{2,4})?)\\b'));
+  return { plant, juls, printed: pr ? pr[0].replace(/\s+/g, ' ') : null, text: up.replace(/\s+/g, ' ').trim() };
+}
+
+// Runs a few blur sizes over one crop and votes. Returns the best guess and how many passes agreed.
+async function readRegion(src, sx, sy, sw, sh, width) {
+  const w = await getWorker();
+  const gray = grayOf(src, sx, sy, sw, sh, width);
+  const votes = {}, plants = {}; let printed = null, text = '';
+  const rs = [0, 1, 2, 3].map(k => Math.max(1, Math.round(width / 1000 * [2, 3, 4, 6][k])));
+  for (const r of rs) {
+    const { data } = await w.recognize(binarize(gray, r));
+    const p = parse(data.text || '');
+    if (p.text.length > text.length) text = p.text;
+    if (p.plant) plants[p.plant] = (plants[p.plant] || 0) + 1;
+    printed = printed || p.printed;
+    new Set(p.juls).forEach(j => votes[j] = (votes[j] || 0) + 1);
+  }
+  const ranked = Object.entries(votes).sort((a, b) => b[1] - a[1] || score(b[0]) - score(a[0]));
+  const plant = Object.entries(plants).sort((a, b) => b[1] - a[1])[0];
+  return { jul: ranked[0] ? ranked[0][0] : null, n: ranked[0] ? ranked[0][1] : 0, only: ranked.length === 1, plant: plant ? plant[0] : null, printed, text };
+}
+// Prefer a pack date from the last ~4 months when the votes tie.
+const score = j => { const d = +j, age = (dayOfYear(today()) - d + 366) % 366; return age <= 120 ? 1 : 0; };
+
+function accept(r) {
+  status(''); seen('');
+  show(+r.jul, guessYear(+r.jul), { plant: r.plant, printed: r.printed, text: r.text });
+}
+
+// ---- live camera ----
+let stream = null, video = null, scanning = false, last = null;
+function stopLive() {
+  scanning = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; video = null; $('liveBtn').textContent = 'Scan with camera';
+}
+function clearView() { const v = $('view'); v.querySelectorAll('img,video,.frame').forEach(n => n.remove()); $('hint').hidden = true; }
+
+$('liveBtn').addEventListener('click', async () => {
+  if (stream) { stopLive(); status(''); seen(''); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { status('This browser can\u2019t use the camera here. Use a photo instead.', true); return; }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+  } catch (e) { stream = null; status('Camera not available or not allowed. Use a photo instead, or allow the camera in Settings › Safari.', true); return; }
+  clearView();
+  video = document.createElement('video'); video.playsInline = true; video.muted = true; video.srcObject = stream;
+  const fr = document.createElement('div'); fr.className = 'frame'; fr.id = 'frame';
+  $('view').append(video, fr);
+  await video.play().catch(() => {});
+  $('liveBtn').textContent = 'Stop';
+  status('Hold the printed line inside the box, steady and well lit\u2026');
+  last = null; scanning = true; loop();
+});
+
+// The part of the video under the dashed box, allowing for object-fit: cover.
+function frameCrop() {
+  const el = $('view').getBoundingClientRect(), fr = $('frame').getBoundingClientRect();
+  const vw = video.videoWidth, vh = video.videoHeight, s = Math.max(el.width / vw, el.height / vh);
+  const ox = (el.width - vw * s) / 2, oy = (el.height - vh * s) / 2;
+  return [(fr.left - el.left - ox) / s, (fr.top - el.top - oy) / s, fr.width / s, fr.height / s];
+}
+
+async function loop() {
+  while (scanning && video) {
+    if (!video.videoWidth) { await new Promise(r => setTimeout(r, 200)); continue; }
+    try {
+      const [sx, sy, sw, sh] = frameCrop();
+      const r = await readRegion(video, sx, sy, sw, sh, 1000);
+      if (!scanning) return;
+      seen(r.text);
+      if (r.jul && (r.n >= 2 || r.jul === last)) { stopLive(); accept(r); return; }
+      last = r.jul;
+      status(r.jul ? 'Checking ' + r.jul + '\u2026 hold steady.' : 'Looking for the 3-digit pack day\u2026');
+    } catch (e) { stopLive(); status(e.message || 'The text reader stopped. Type the number below.', true); return; }
+    await new Promise(r => setTimeout(r, 250));
+  }
+}
+
+// ---- photo ----
+let photoImg = null;
+$('photo').addEventListener('change', async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  stopLive(); clearView(); seen('');
+  const img = new Image(); img.alt = 'Your photo of the carton';
+  img.src = URL.createObjectURL(f);
+  try { await img.decode(); } catch { status('That picture couldn\u2019t be opened.', true); return; }
+  $('view').append(img); photoImg = img;
+  status('Reading the photo\u2026');
+  try {
+    const r = await readRegion(img, 0, 0, img.naturalWidth, img.naturalHeight, Math.min(1600, img.naturalWidth));
+    seen(r.text);
+    if (r.jul && (r.n >= 2 || r.only)) accept(r);
+    else status('Tap the printed line in the photo to read just that part, or type the number below.', true);
+  } catch (err) { status(err.message || 'The text reader stopped. Type the number below.', true); }
+});
+
+// Tap a line in the photo to read a band around it.
+$('view').addEventListener('click', async e => {
+  if (!photoImg || e.target !== photoImg) return;
+  const el = photoImg.getBoundingClientRect(), nw = photoImg.naturalWidth, nh = photoImg.naturalHeight;
+  const s = Math.min(el.width / nw, el.height / nh), ox = (el.width - nw * s) / 2, oy = (el.height - nh * s) / 2;
+  const y = (e.clientY - el.top - oy) / s;
+  if (y < 0 || y > nh) return;
+  const band = nh * 0.14, sy = Math.max(0, y - band / 2);
+  status('Reading that line\u2026');
+  try {
+    const r = await readRegion(photoImg, 0, sy, nw, Math.min(band, nh - sy), 1000);
+    seen(r.text);
+    if (r.jul) accept(r); else status('Still no 3-digit pack day there. Try a closer photo, or type it below.', true);
+  } catch (err) { status(err.message || 'The text reader stopped.', true); }
+});
+}
+</script>
+</body>
+</html>
