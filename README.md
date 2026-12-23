@@ -11,9 +11,10 @@ On iPhone: open the link in Safari, then **Share › Add to Home Screen** to get
 - Text is read on the phone with [Tesseract.js](https://github.com/naptha/tesseract.js) 6.0.1 from jsDelivr. Photos never leave the phone. The first scan downloads the reader (a few MB); after that it's cached.
 - Carton codes are ink-jet dots, which plain OCR can't read. Each frame is blurred to merge the dots into strokes, turned black and white (Otsu threshold), and read at several blur sizes.
 - Numbers that belong to printed dates (`BEST BY JAN 12 2027`, `SELL BY 01/28`, `EXP 12/28/26`) are ignored. A 3-digit number right after the plant code (`P1970 174`) scores 3 points; a stray 3-digit number scores 1.
-  - **Live camera:** each frame is read at two blur sizes, and points from the last four frames are added up. The scan stops when one day has at least 4 points and twice the runner-up, then the camera turns off.
+  - **Live camera:** each frame is read at two blur sizes, and points from the last four frames are added up. The scan stops when one day has at least 6 points, twice the runner-up, and was read in at least two separate passes, then the camera turns off.
   - **Photo:** the whole photo is read first; if that's not conclusive, it's read again in overlapping strips. If it still can't decide, tap the printed line to read just that band.
 - You can always type the number instead.
+- **Send to Claude** (appears after a scan) shares a diagnostic report: the camera crop and each black-and-white pass for the last few frames, the raw text each pass read, the scores and the result. On iPhone it opens the share sheet (pick Claude) and also copies the text. The page footer shows the version, so you can tell when an update is live.
 - The last six cartons are remembered on the phone (localStorage).
 
 There's also a Claude artifact version, in the private `web-tools` repo under `life/egg-carton-reader`, that uses Claude to read the photo.

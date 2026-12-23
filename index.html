@@ -46,6 +46,9 @@ label.sec input{position:absolute;width:1px;height:1px;opacity:0}
 #status{min-height:24px;margin:10px 2px 0;color:var(--soft);font-size:15px}
 #status.err{color:var(--bad)}
 #seen{font-size:13.5px;color:var(--soft);margin:2px 2px 0;overflow-wrap:anywhere}
+#diagRow[hidden],#diagImg[hidden]{display:none}
+#diagNote{font-size:13.5px;color:var(--soft);margin:8px 2px 0}
+#diagImg{width:100%;margin-top:8px;border-radius:10px}
 </style>
 <div class="wrap">
 <header>
@@ -62,6 +65,11 @@ label.sec input{position:absolute;width:1px;height:1px;opacity:0}
   </div>
   <p id="status" role="status"></p>
   <p id="seen"></p>
+  <div class="btns" id="diagRow" hidden>
+    <button class="sec" id="diagBtn">Send to Claude</button>
+  </div>
+  <p id="diagNote"></p>
+  <img id="diagImg" alt="Diagnostic picture of the last frames" hidden>
 </section>
 
 <style>
@@ -124,13 +132,17 @@ footer a{color:var(--stamp)}
   <h2>Recent cartons</h2>
   <ul id="histList"></ul>
 </section>
-<footer>Reading happens on your phone; photos aren't uploaded anywhere. Add this page to your Home Screen from Safari's Share menu to open it like an app.</footer>
+<footer>Reading happens on your phone; photos aren't uploaded anywhere. Add this page to your Home Screen from Safari's Share menu to open it like an app. <span id="ver"></span></footer>
 </div>
 
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
+const VERSION = '2026-12-23.4';
+$('ver').textContent = 'Version ' + VERSION + '.';
+// Diagnostics: the last few frames, kept so "Send to Claude" can share what the reader saw.
+const DIAG = { mode: '', frames: [], result: null, blob: null, report: '', crop: null };
 const WD = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
 const MO = ['January','February','March','April','May','June','July','August','September','October','November','December'];
 const status = (t, err) => { $('status').textContent = t || ''; $('status').className = err ? 'err' : ''; };
@@ -303,37 +315,51 @@ function parse(text) {
 }
 
 // Reads one crop at a few blur sizes and adds each pass's findings to `tally`.
-async function readRegion(src, sx, sy, sw, sh, width, sizes, tally) {
+async function readRegion(src, sx, sy, sw, sh, width, sizes, tally, label) {
   const w = await getWorker();
   const gray = grayOf(src, sx, sy, sw, sh, width);
+  const rec = { label: label || '', at: new Date(), crop: thumb(src, sx, sy, sw, sh),
+    rect: [sx, sy, sw, sh].map(Math.round), passes: [] };
+  DIAG.frames.push(rec); if (DIAG.frames.length > 6) DIAG.frames.shift();
   let text = '';
   for (const k of sizes) {
-    const { data } = await w.recognize(binarize(gray, Math.max(1, Math.round(width / 1000 * k))));
+    const r = Math.max(1, Math.round(width / 1000 * k)), bw = binarize(gray, r);
+    const { data } = await w.recognize(bw);
     const p = parse(data.text || '');
+    rec.passes.push({ k, r, img: thumb(bw, 0, 0, bw.width, bw.height), raw: (data.text || '').trim(), juls: p.juls, plant: p.plant });
     if (p.text.length > text.length) text = p.text;
     if (p.plant) tally.plants[p.plant] = (tally.plants[p.plant] || 0) + 1;
     tally.printed = tally.printed || p.printed;
     const best = {};
     p.juls.forEach(([j, wt]) => best[j] = Math.max(best[j] || 0, wt));
-    for (const j in best) tally.votes[j] = (tally.votes[j] || 0) + best[j];
+    for (const j in best) { tally.votes[j] = (tally.votes[j] || 0) + best[j]; tally.hits[j] = (tally.hits[j] || 0) + 1; }
   }
   tally.text = text || tally.text;
   return text;
 }
-const newTally = () => ({ votes: {}, plants: {}, printed: null, text: '' });
+const newTally = () => ({ votes: {}, hits: {}, plants: {}, printed: null, text: '' });
+// A small copy of an image region, for the diagnostic picture.
+function thumb(src, sx, sy, sw, sh) {
+  const W = 480, c = document.createElement('canvas');
+  c.width = W; c.height = Math.max(1, Math.round(sh * W / sw));
+  c.getContext('2d').drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c;
+}
 // Prefer a pack date from the last ~4 months when the votes tie.
 const score = j => { const age = (dayOfYear(today()) - +j + 366) % 366; return age <= 120 ? 1 : 0; };
-// The leading day, if it is clearly ahead: at least `need` points and twice the runner-up.
+// The leading day, if it is clearly ahead: at least `need` points, twice the runner-up,
+// and read in at least two separate passes (one misread can't win on its own).
 function decide(t, need) {
   const r = Object.entries(t.votes).sort((a, b) => b[1] - a[1] || score(b[0]) - score(a[0]));
   if (!r.length) return null;
   const [jul, n] = r[0], second = r[1] ? r[1][1] : 0;
   const plant = Object.entries(t.plants).sort((a, b) => b[1] - a[1])[0];
-  const out = { jul, n, plant: plant ? plant[0] : null, printed: t.printed, text: t.text };
-  return n >= need && n >= 2 * second ? out : Object.assign(out, { unsure: true });
+  const out = { jul, n, second, hits: t.hits[jul] || 0, plant: plant ? plant[0] : null, printed: t.printed, text: t.text };
+  return n >= need && n >= 2 * second && out.hits >= 2 ? out : Object.assign(out, { unsure: true });
 }
 
 function accept(r) {
+  DIAG.result = r; prepareDiag();
   status(''); seen('');
   show(+r.jul, guessYear(+r.jul), { plant: r.plant, printed: r.printed, text: r.text });
 }
@@ -348,7 +374,7 @@ function stopLive() {
 function clearView() { const v = $('view'); v.querySelectorAll('img,video,.frame').forEach(n => n.remove()); $('hint').hidden = true; }
 
 $('liveBtn').addEventListener('click', async () => {
-  if (stream) { stopLive(); status(''); seen(''); return; }
+  if (stream) { stopLive(); status(''); seen(''); prepareDiag(); return; }
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { status('This browser can\u2019t use the camera here. Use a photo instead.', true); return; }
   try {
     stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
@@ -357,6 +383,7 @@ $('liveBtn').addEventListener('click', async () => {
   video = document.createElement('video'); video.playsInline = true; video.muted = true; video.srcObject = stream;
   const fr = document.createElement('div'); fr.className = 'frame'; fr.id = 'frame';
   $('view').append(video, fr);
+  DIAG.mode = 'live'; DIAG.frames = []; DIAG.result = null; hideDiag();
   await video.play().catch(() => {});
   $('liveBtn').textContent = 'Stop';
   $('view').scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -381,24 +408,81 @@ async function loop() {
     if (!video.videoWidth) { await new Promise(r => setTimeout(r, 150)); continue; }
     try {
       const [sx, sy, sw, sh] = frameCrop();
+      DIAG.video = video.videoWidth + 'x' + video.videoHeight;
       const t = newTally();
-      await readRegion(video, sx, sy, sw, sh, 1000, PAIRS[f++ % 2], t);
+      await readRegion(video, sx, sy, sw, sh, 1000, PAIRS[f++ % 2], t, 'live frame ' + f);
       if (!scanning) return;
       recent.push(t); if (recent.length > 4) recent.shift();
       const sum = newTally();
       recent.forEach(x => {
-        for (const j in x.votes) sum.votes[j] = (sum.votes[j] || 0) + x.votes[j];
+        for (const j in x.votes) { sum.votes[j] = (sum.votes[j] || 0) + x.votes[j]; sum.hits[j] = (sum.hits[j] || 0) + x.hits[j]; }
         for (const p in x.plants) sum.plants[p] = (sum.plants[p] || 0) + x.plants[p];
         sum.printed = x.printed || sum.printed;
       });
       sum.text = t.text;
       seen(t.text);
-      const d = decide(sum, 4);
+      const d = decide(sum, 6);
+      const last = DIAG.frames[DIAG.frames.length - 1];
+      if (last) last.tally = JSON.stringify(sum.votes) + ' hits ' + JSON.stringify(sum.hits);
       if (d && !d.unsure) { stopLive(); accept(d); return; }
       status(d ? 'Checking ' + d.jul + '\u2026 hold steady.' : 'Looking for the 3-digit pack day\u2026');
     } catch (e) { stopLive(); status(e.message || 'The text reader stopped. Type the number below.', true); return; }
   }
 }
+
+// ---- diagnostics: "Send to Claude" ----
+function hideDiag() { $('diagRow').hidden = true; $('diagImg').hidden = true; $('diagNote').textContent = ''; }
+function prepareDiag() {
+  if (!DIAG.frames.length) return;
+  const L = [];
+  L.push('Egg carton reader diagnostics', 'Version: ' + VERSION, 'When: ' + new Date().toString(),
+    'Mode: ' + DIAG.mode, 'Device: ' + navigator.userAgent, 'Screen: ' + screen.width + 'x' + screen.height + ' @' + devicePixelRatio);
+  if (DIAG.video) L.push('Video: ' + DIAG.video);
+  const r = DIAG.result;
+  L.push('Result: ' + (r ? 'day ' + r.jul + ' (' + r.n + ' pts, runner-up ' + r.second + ', ' + r.hits + ' passes)' + (r.plant ? ', plant ' + r.plant : '') : 'none accepted'), '');
+  DIAG.frames.forEach((f, i) => {
+    L.push('#' + (i + 1) + ' ' + f.label + ' at ' + f.at.toLocaleTimeString() + ' crop ' + f.rect.join(','));
+    f.passes.forEach(p => L.push('  blur k' + p.k + ' r' + p.r + ': "' + p.raw.replace(/\s+/g, ' ') + '"  -> ' +
+      (p.juls.length ? p.juls.map(([j, w]) => j + 'x' + w).join(' ') : 'no day') + (p.plant ? ', ' + p.plant : '')));
+    if (f.tally) L.push('  running total: ' + f.tally);
+  });
+  L.push('', 'Correct pack day on the carton: (type it here)');
+  DIAG.report = L.join('\n');
+  // Picture: each frame's camera crop, then each black-and-white pass under it.
+  const W = 480, pad = 6, line = 18;
+  let H = 0; DIAG.frames.forEach(f => { H += line + f.crop.height + pad; f.passes.forEach(p => H += p.img.height + line + pad); H += pad * 2; });
+  const c = document.createElement('canvas'); c.width = W; c.height = Math.max(40, H);
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, W, c.height); x.font = '13px system-ui, sans-serif';
+  let y = 0;
+  DIAG.frames.forEach((f, i) => {
+    x.fillStyle = '#1d2bd8'; x.fillText('#' + (i + 1) + ' ' + f.label, 4, y + 14); y += line;
+    x.drawImage(f.crop, 0, y); y += f.crop.height + pad;
+    f.passes.forEach(p => {
+      x.drawImage(p.img, 0, y); y += p.img.height;
+      x.fillStyle = '#333'; x.fillText('k' + p.k + ': ' + p.raw.replace(/\s+/g, ' ').slice(0, 60), 4, y + 14); y += line + pad;
+    });
+    x.fillStyle = '#ccc'; x.fillRect(0, y + pad / 2, W, 2); y += pad * 2;
+  });
+  DIAG.blob = null;
+  c.toBlob(b => { DIAG.blob = b; }, 'image/jpeg', 0.85);
+  $('diagImg').src = c.toDataURL('image/jpeg', 0.85);
+  $('diagRow').hidden = false;
+}
+$('diagBtn').addEventListener('click', () => {
+  const text = DIAG.report;
+  // Copy the text and open the share sheet in the same tap (Safari only allows these straight from a tap).
+  const copied = navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text).then(() => true, () => false) : Promise.resolve(false);
+  const file = DIAG.blob && new File([DIAG.blob], 'egg-reader-diagnostics.jpg', { type: 'image/jpeg' });
+  if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], text, title: 'Egg reader diagnostics' }).catch(() => {});
+    $('diagNote').textContent = 'Pick Claude in the share sheet. The text is also copied, so paste it into the chat if it doesn\u2019t come through.';
+  } else {
+    $('diagImg').hidden = false;
+    copied.then(ok => $('diagNote').textContent = ok
+      ? 'Copied. Paste it into the chat with Claude, and long-press the picture below to save or share it too.'
+      : 'Couldn\u2019t copy here. Long-press the picture below to save it, and send it with a note of what went wrong.');
+  }
+});
 
 // ---- photo ----
 let photoImg = null;
@@ -406,6 +490,7 @@ $('photo').addEventListener('change', async e => {
   const f = e.target.files && e.target.files[0]; e.target.value = '';
   if (!f) return;
   stopLive(); clearView(); seen('');
+  DIAG.mode = 'photo'; DIAG.frames = []; DIAG.result = null; hideDiag();
   const img = new Image(); img.alt = 'Your photo of the carton';
   img.src = URL.createObjectURL(f);
   try { await img.decode(); } catch { status('That picture couldn\u2019t be opened.', true); return; }
@@ -413,19 +498,19 @@ $('photo').addEventListener('change', async e => {
   status('Reading the photo\u2026');
   try {
     const t = newTally();
-    seen(await readRegion(img, 0, 0, img.naturalWidth, img.naturalHeight, Math.min(1600, img.naturalWidth), [2, 3, 4, 6], t));
+    seen(await readRegion(img, 0, 0, img.naturalWidth, img.naturalHeight, Math.min(1600, img.naturalWidth), [2, 3, 4, 6], t, 'whole photo'));
     let r = decide(t, 3);
     if (!r || r.unsure) {
       // A busy photo reads better in strips: overlapping bands, each enlarged to full width.
       const nw = img.naturalWidth, nh = img.naturalHeight, band = nh * 0.2;
       for (let y = 0; y + band <= nh + 1 && (!r || r.unsure); y += band / 2) {
         status('Looking more closely… ' + Math.round(y / nh * 100) + '%');
-        await readRegion(img, 0, y, nw, Math.min(band, nh - y), 1000, [1.5, 2.5], t);
+        await readRegion(img, 0, y, nw, Math.min(band, nh - y), 1000, [1.5, 2.5], t, 'photo strip at ' + Math.round(y / nh * 100) + '%');
         r = decide(t, 3);
       }
     }
     if (r && !r.unsure) accept(r);
-    else status('Tap the printed line in the photo to read just that part, or type the number below.', true);
+    else { status('Tap the printed line in the photo to read just that part, or type the number below.', true); prepareDiag(); }
   } catch (err) { status(err.message || 'The text reader stopped. Type the number below.', true); }
 });
 
@@ -440,9 +525,9 @@ $('view').addEventListener('click', async e => {
   status('Reading that line\u2026');
   try {
     const t = newTally();
-    seen(await readRegion(photoImg, 0, sy, nw, Math.min(band, nh - sy), 1000, [2, 3, 4, 6], t));
+    seen(await readRegion(photoImg, 0, sy, nw, Math.min(band, nh - sy), 1000, [2, 3, 4, 6], t, 'tapped band'));
     const r = decide(t, 2);
-    if (r && !r.unsure) accept(r); else status('Still no 3-digit pack day there. Try a closer photo, or type it below.', true);
+    if (r && !r.unsure) accept(r); else prepareDiag(), status('Still no 3-digit pack day there. Try a closer photo, or type it below.', true);
   } catch (err) { status(err.message || 'The text reader stopped.', true); }
 });
 }
