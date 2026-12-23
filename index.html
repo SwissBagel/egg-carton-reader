@@ -139,7 +139,7 @@ footer a{color:var(--stamp)}
 <script>
 {
 const $ = id => document.getElementById(id);
-const VERSION = '2026-12-23.9';
+const VERSION = '2026-12-23.10';
 $('ver').textContent = 'Version ' + VERSION + '.';
 // Diagnostics: the last few frames, kept so "Send to Claude" can share what the reader saw.
 const DIAG = { mode: '', frames: [], result: null, blob: null, report: '', crop: null };
@@ -377,6 +377,15 @@ function parse(text) {
   const T = [];
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
+    // a day glued to the front of the plant code: 359P-1535
+    const gb = t.match(/^([0-9A-Z]{3})(P-?[0-9A-Z]{4})$/);
+    if (gb && /\d/.test(gb[1])) {
+      const pl = gb[2].match(/^P-?(\d{4})$/) || plantLike(gb[2]);
+      if (pl) {
+        T.push(/^\d{3}$/.test(gb[1]) && +gb[1] >= 1 && +gb[1] <= 366 ? { day: gb[1] } : { other: gb[1] });
+        plant = 'P' + pl[1]; at = T.length; T.push({ plant: true }); continue;
+      }
+    }
     let pm = t.match(/^P-?(\d{4})(\d{3})?$/) || plantLike(t);
     if (!pm && /^P-?$/.test(t) && /^\d{4}$/.test(toks[i+1] || '')) { pm = [0, toks[i+1], null]; i++; }
     if (pm) { plant = 'P' + pm[1]; at = T.length; T.push({ plant: true }); if (pm[2]) T.push({ day: pm[2], glued: true }); continue; }
@@ -388,13 +397,20 @@ function parse(text) {
     const x = T[i];
     if (at < 0 || !x || !x.other || x.other.length !== 3 || !/\d/.test(x.other)) return;
     const d = x.other.replace(/[OQDILTZSBGA]/g, c => LOOKALIKE[c]);
-    if (/^\d{3}$/.test(d) && +d >= 1 && +d <= 366) T[i] = { day: d, repaired: true };
+    if (/^\d{3}$/.test(d) && +d >= 1 && +d <= 366) { T[i] = { day: d, repaired: true }; return; }
+    // Above 366 can't be a day. In bold ink-jet print a 5 often reads as an 8 (359 -> 389), so if
+    // reading one 8 as a 5 gives exactly one possible day, count it like a repaired read (2 points).
+    if (/^\d{3}$/.test(d) && +d > 366) {
+      const v = [...d].map((c, j) => c === '8' ? d.slice(0, j) + '5' + d.slice(j + 1) : null)
+        .filter(e => e && +e >= 1 && +e <= 366);
+      if (v.length === 1) T[i] = { day: v[0], guess: true };
+    }
   });
   const juls = [];
   T.forEach((x, i) => {
     if (!x.day) return;
     const near = at >= 0 && (i === at - 1 || i === at + 1);
-    juls.push([x.day, x.repaired ? 2 : near || x.glued ? 3 : 1]);
+    juls.push([x.day, x.guess ? 2 : x.repaired ? 2 : near || x.glued ? 3 : 1]);
   });
   return { plant, juls, printed: pr ? pr[0].replace(/\s+/g, ' ') : null, text: up.replace(/\s+/g, ' ').trim() };
 }
