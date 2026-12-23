@@ -139,7 +139,7 @@ footer a{color:var(--stamp)}
 <script>
 {
 const $ = id => document.getElementById(id);
-const VERSION = '2026-12-23.5';
+const VERSION = '2026-12-23.6';
 $('ver').textContent = 'Version ' + VERSION + '.';
 // Diagnostics: the last few frames, kept so "Send to Claude" can share what the reader saw.
 const DIAG = { mode: '', frames: [], result: null, blob: null, report: '', crop: null };
@@ -306,6 +306,16 @@ function findText(src, sx, sy, sw, sh) {
 const DIGITISH = { O: '0', Q: '0', D: '0', I: '1', L: '1', T: '1', Z: '2', S: '5', B: '8', G: '6' };
 const MONTHS = 'JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC';
 const DATE_WORDS = '(EXP(IRES?)?|SELL\\s*BY|BEST\\s*(BY|BEFORE|IF\\s*USED\\s*BY)|USE\\s*BY|BB|BBD)';
+const LOOKALIKE = Object.assign({ A: '4' }, DIGITISH);
+// A plant code with misread letters (P32S0, P3I2S0): P, then 4 digits once look-alikes are read
+// as digits and a stray thin stroke (I, L, T) is dropped. Returns a match like /^P-?(\d{4})$/.
+function plantLike(t) {
+  if (!/^P-?[0-9A-Z]{4,5}$/.test(t) || (t.match(/\d/g) || []).length < 2) return null;
+  let body = t.replace(/^P-?/, '');
+  if (body.length === 5) body = body.replace(/[ILT]/, '');
+  body = body.replace(/[OQDILTZSBGA]/g, c => LOOKALIKE[c]);
+  return /^\d{4}$/.test(body) ? [t, body, null] : null;
+}
 function parse(text) {
   const up = text.toUpperCase().replace(/[|]/g, '1');
   const pr = up.match(new RegExp('\\b' + DATE_WORDS + '\\s*[:.]?\\s*((' + MONTHS + ')\\s?\\d{1,2}|\\d{1,2}[\\/.-]\\d{1,2}([\\/.-]\\d{2,4})?)'));
@@ -319,6 +329,7 @@ function parse(text) {
     .replace(/\b20\d\d\b/g, ' ');
   const toks = clean.split(/[\s:]+/).filter(Boolean).map(t => {
     const digits = (t.match(/\d/g) || []).length;
+    if (/^P-?[0-9A-Z]{4,5}$/.test(t) && !/^P-?\d{4}$/.test(t)) return t;   // left for plantLike()
     return digits >= 2 ? t.replace(/[OQDILTZSBG]/g, c => DIGITISH[c]) : t;
   });
   // juls: [day, weight]. The pack day is printed right next to the plant code, before it
@@ -328,11 +339,19 @@ function parse(text) {
   const T = [];
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
-    let pm = t.match(/^P-?(\d{4})(\d{3})?$/);
+    let pm = t.match(/^P-?(\d{4})(\d{3})?$/) || plantLike(t);
     if (!pm && /^P-?$/.test(t) && /^\d{4}$/.test(toks[i+1] || '')) { pm = [0, toks[i+1], null]; i++; }
     if (pm) { plant = 'P' + pm[1]; at = T.length; T.push({ plant: true }); if (pm[2]) T.push({ day: pm[2], glued: true }); continue; }
     T.push(/^\d{3}$/.test(t) && +t >= 1 && +t <= 366 ? { day: t } : { other: t });
   }
+  // Next to the plant code, a 3-character token with at least one digit is almost surely the
+  // pack day with a misread letter (3A5, 3AS -> 345), so read letters as their look-alike digits.
+  [at - 1, at + 1].forEach(i => {
+    const x = T[i];
+    if (at < 0 || !x || !x.other || x.other.length !== 3 || !/\d/.test(x.other)) return;
+    const d = x.other.replace(/[OQDILTZSBGA]/g, c => LOOKALIKE[c]);
+    if (/^\d{3}$/.test(d) && +d >= 1 && +d <= 366) T[i] = { day: d };
+  });
   const juls = [];
   T.forEach((x, i) => {
     if (!x.day) return;
