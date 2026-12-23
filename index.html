@@ -139,7 +139,7 @@ footer a{color:var(--stamp)}
 <script>
 {
 const $ = id => document.getElementById(id);
-const VERSION = '2026-12-23.11';
+const VERSION = '2026-12-23.12';
 $('ver').textContent = 'Version ' + VERSION + '.';
 // Diagnostics: the last few frames, kept so "Send to Claude" can share what the reader saw.
 const DIAG = { mode: '', frames: [], result: null, blob: null, report: '', crop: null };
@@ -174,7 +174,7 @@ function show(day, year, extra) {
   else if (age <= 35) { a.textContent = 'Packed ' + age + ' days ago · use soon'; a.className = 'age warn'; }
   else { a.textContent = 'Packed ' + age + ' days ago · past the toss date'; a.className = 'age bad'; }
   const ex = extra || {};
-  $('rPlantRow').hidden = !ex.plant; $('rPlant').textContent = ex.plant || '';
+  $('rPlantRow').hidden = !ex.plant; $('rPlant').textContent = ex.plant ? ex.plant + (ex.plant.includes('?') ? ' (? = unclear digit)' : '') : '';
   $('rPrintedRow').hidden = !ex.printed; $('rPrinted').textContent = ex.printed || '';
   if (ex.text) { $('rRead').hidden = false; $('rRead').replaceChildren('Read from the carton: ', Object.assign(document.createElement('code'), { textContent: ex.text })); }
   else $('rRead').hidden = true;
@@ -462,14 +462,27 @@ function thumb(src, sx, sy, sw, sh) {
 }
 // Prefer a pack date from the last ~4 months when the votes tie.
 const score = j => { const age = (dayOfYear(today()) - +j + 366) % 366; return age <= 120 ? 1 : 0; };
+// The plant code, digit by digit: where the reads disagree about a digit (5/3/8/6 are easy to
+// mix up in ink-jet print), show ? rather than pick one. P1065 read as P1085 and P1065 -> P10?5.
+function plantVote(plants) {
+  const reads = Object.entries(plants);
+  if (!reads.length) return null;
+  let out = 'P';
+  for (let i = 1; i <= 4; i++) {
+    const c = {}; let total = 0;
+    reads.forEach(([p, n]) => { c[p[i]] = (c[p[i]] || 0) + n; total += n; });
+    const [d, n] = Object.entries(c).sort((a, b) => b[1] - a[1])[0];
+    out += Object.keys(c).length > 1 && n < total * 0.75 ? '?' : d;
+  }
+  return out;
+}
 // The leading day, if it is clearly ahead: at least `need` points, twice the runner-up,
 // and read in at least two separate passes (one misread can't win on its own).
 function decide(t, need) {
   const r = Object.entries(t.votes).sort((a, b) => b[1] - a[1] || score(b[0]) - score(a[0]));
   if (!r.length) return null;
   const [jul, n] = r[0], second = r[1] ? r[1][1] : 0;
-  const plant = Object.entries(t.plants).sort((a, b) => b[1] - a[1])[0];
-  const out = { jul, n, second, hits: t.hits[jul] || 0, plant: plant ? plant[0] : null, printed: t.printed, text: t.text };
+  const out = { jul, n, second, hits: t.hits[jul] || 0, plant: plantVote(t.plants), printed: t.printed, text: t.text };
   return n >= need && n >= 2 * second && out.hits >= 2 ? out : Object.assign(out, { unsure: true });
 }
 
