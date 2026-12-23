@@ -139,7 +139,7 @@ footer a{color:var(--stamp)}
 <script>
 {
 const $ = id => document.getElementById(id);
-const VERSION = '2026-12-23.10';
+const VERSION = '2026-12-23.11';
 $('ver').textContent = 'Version ' + VERSION + '.';
 // Diagnostics: the last few frames, kept so "Send to Claude" can share what the reader saw.
 const DIAG = { mode: '', frames: [], result: null, blob: null, report: '', crop: null };
@@ -364,19 +364,22 @@ function parse(text) {
     .replace(new RegExp('\\b' + DATE_WORDS + '\\b\\s*[:.]?\\s*((' + MONTHS + ')[A-Z]*\\.?\\s?\\d{1,2}(,?\\s?(20)?\\d{2}\\b)?|\\d{1,2}[\\s\\/.-]\\d{1,2}([\\s\\/.-](20)?\\d{2}\\b)?)?', 'g'), ' ')
     .replace(new RegExp('\\b(' + MONTHS + ')[A-Z]*\\.?\\s?\\d{1,2}(,?\\s?\\d{2,4})?', 'g'), ' ')
     .replace(/\b\d{1,2}[\/.-]\d{1,2}([\/.-]\d{2,4})?\b/g, ' ')
-    .replace(/\b20\d\d\b/g, ' ');
+    .replace(/\b20\d\d\b/g, ' ')
+    // a packing time like 15:05 (often printed right after the pack day: 028 15:05)
+    .replace(/\b([01]?\d|2[0-3])\s?:\s?[0-5][0-9OQD]\b/g, ' @TIME ');
   const toks = clean.split(/[\s:]+/).filter(Boolean).map(t => {
     const digits = (t.match(/\d/g) || []).length;
-    if (/^P-?[0-9A-Z]{4,5}$/.test(t) && !/^P-?\d{4}$/.test(t)) return t;   // left for plantLike()
+    if (t === '@TIME' || (/^P-?[0-9A-Z]{4,5}$/.test(t) && !/^P-?\d{4}$/.test(t))) return t;   // left for plantLike()
     return digits >= 2 ? t.replace(/[OQDILTZSBG]/g, c => DIGITISH[c]) : t;
   });
   // juls: [day, weight]. The pack day is printed right next to the plant code, before it
   // (345 P3250) or after it (P1970 174), so a day touching the plant code counts three times
   // as much as a stray number. Tokens starting with # (line numbers like #21) are skipped.
-  let plant = null, at = -1;
+  let plant = null, at = -1; const times = [];
   const T = [];
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
+    if (t === '@TIME') { times.push(T.length); T.push({ time: true }); continue; }
     // a day glued to the front of the plant code: 359P-1535
     const gb = t.match(/^([0-9A-Z]{3})(P-?[0-9A-Z]{4})$/);
     if (gb && /\d/.test(gb[1])) {
@@ -393,9 +396,12 @@ function parse(text) {
   }
   // Next to the plant code, a 3-character token with at least one digit is almost surely the
   // pack day with a misread letter (3A5, 3AS -> 345), so read letters as their look-alike digits.
-  [at - 1, at + 1].forEach(i => {
+  // the places a pack day sits: either side of the plant code, or just before a packing time
+  const spots = new Set(at >= 0 ? [at - 1, at + 1] : []);
+  times.forEach(j => spots.add(j - 1));
+  spots.forEach(i => {
     const x = T[i];
-    if (at < 0 || !x || !x.other || x.other.length !== 3 || !/\d/.test(x.other)) return;
+    if (!x || !x.other || x.other.length !== 3 || !/\d/.test(x.other)) return;
     const d = x.other.replace(/[OQDILTZSBGA]/g, c => LOOKALIKE[c]);
     if (/^\d{3}$/.test(d) && +d >= 1 && +d <= 366) { T[i] = { day: d, repaired: true }; return; }
     // Above 366 can't be a day. In bold ink-jet print a 5 often reads as an 8 (359 -> 389), so if
@@ -409,7 +415,7 @@ function parse(text) {
   const juls = [];
   T.forEach((x, i) => {
     if (!x.day) return;
-    const near = at >= 0 && (i === at - 1 || i === at + 1);
+    const near = spots.has(i);
     juls.push([x.day, x.guess ? 2 : x.repaired ? 2 : near || x.glued ? 3 : 1]);
   });
   return { plant, juls, printed: pr ? pr[0].replace(/\s+/g, ' ') : null, text: up.replace(/\s+/g, ' ').trim() };
