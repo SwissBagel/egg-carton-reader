@@ -9,8 +9,8 @@ On iPhone: open the link in Safari, then **Share › Add to Home Screen** to get
 ## How it reads the code
 
 - Text is read on the phone with [Tesseract.js](https://github.com/naptha/tesseract.js) 6.0.1 from jsDelivr. Photos never leave the phone. The first scan downloads the reader (a few MB); after that it's cached.
-- Carton codes are ink-jet dots, which plain OCR can't read. Each frame is blurred to merge the dots into strokes, turned black and white (Otsu threshold), and read at several blur sizes.
-- Numbers that belong to printed dates (`BEST BY JAN 12 2027`, `SELL BY 01/28`, `EXP 12/28/26`) are ignored. A 3-digit number right after the plant code (`P1970 174`) scores 3 points; a stray 3-digit number scores 1.
+- Each read first finds where the ink is and zooms in so a line of text is about 40 px tall. It's then turned black and white with a local cutoff (each pixel is compared with its surroundings, so shadows don't become black blobs) and read at a couple of light blur sizes.
+- Numbers inside printed dates (`SELL BY JAN 09`, `BEST BY JAN 12 2027`, `SELL BY 01/28`, `EXP 12/28/26`) are ignored, and so are `#` line numbers. A 3-digit number right next to the plant code, before it (`345 P3250`) or after it (`P1970 174`), scores 3 points; a stray 3-digit number scores 1.
   - **Live camera:** each frame is read at two blur sizes, and points from the last four frames are added up. The scan stops when one day has at least 6 points, twice the runner-up, and was read in at least two separate passes, then the camera turns off.
   - **Photo:** the whole photo is read first; if that's not conclusive, it's read again in overlapping strips. If it still can't decide, tap the printed line to read just that band.
 - You can always type the number instead.
