@@ -139,7 +139,7 @@ footer a{color:var(--stamp)}
 <script>
 {
 const $ = id => document.getElementById(id);
-const VERSION = '2026-12-23.13';
+const VERSION = '2026-12-23.14';
 $('ver').textContent = 'Version ' + VERSION + '.';
 // Diagnostics: the last few frames, kept so "Send to Claude" can share what the reader saw.
 const DIAG = { mode: '', frames: [], result: null, blob: null, report: '', crop: null };
@@ -369,10 +369,13 @@ function parse(text) {
     .replace(/\b20\d\d\b/g, ' ')
     // a packing time like 15:05 (often printed right after the pack day: 028 15:05)
     .replace(/\b([01]?\d|2[0-3])\s?:\s?[0-5][0-9OQD]\b/g, ' @TIME ');
-  const toks = clean.split(/[\s:]+/).filter(Boolean).map(t => {
+  const fixed = [];   // fixed[i]: token i only became digits by reading look-alike letters (Z45 -> 245)
+  const toks = clean.split(/[\s:]+/).filter(Boolean).map((t, i) => {
     const digits = (t.match(/\d/g) || []).length;
     if (t === '@TIME' || (/^P-?[0-9A-Z]{4,5}$/.test(t) && !/^P-?\d{4}$/.test(t))) return t;   // left for plantLike()
-    return digits >= 2 ? t.replace(/[OQDILTZSBG]/g, c => DIGITISH[c]) : t;
+    const m = digits >= 2 ? t.replace(/[OQDILTZSBG]/g, c => DIGITISH[c]) : t;
+    fixed[i] = m !== t;
+    return m;
   });
   // juls: [day, weight]. The pack day is printed right next to the plant code, before it
   // (345 P3250) or after it (P1970 174), so a day touching the plant code counts three times
@@ -387,14 +390,14 @@ function parse(text) {
     if (gb && /\d/.test(gb[1])) {
       const pl = gb[2].match(/^P-?(\d{4})$/) || plantLike(gb[2]);
       if (pl) {
-        T.push(/^\d{3}$/.test(gb[1]) && +gb[1] >= 1 && +gb[1] <= 366 ? { day: gb[1] } : { other: gb[1] });
+        T.push(/^\d{3}$/.test(gb[1]) && +gb[1] >= 1 && +gb[1] <= 366 ? { day: gb[1], repaired: fixed[i] } : { other: gb[1] });
         plant = 'P' + pl[1]; at = T.length; T.push({ plant: true }); continue;
       }
     }
     let pm = t.match(/^P-?(\d{4})(\d{3})?$/) || plantLike(t);
     if (!pm && /^P-?$/.test(t) && /^\d{4}$/.test(toks[i+1] || '')) { pm = [0, toks[i+1], null]; i++; }
-    if (pm) { plant = 'P' + pm[1]; at = T.length; T.push({ plant: true }); if (pm[2]) T.push({ day: pm[2], glued: true }); continue; }
-    T.push(/^\d{3}$/.test(t) && +t >= 1 && +t <= 366 ? { day: t } : { other: t });
+    if (pm) { plant = 'P' + pm[1]; at = T.length; T.push({ plant: true }); if (pm[2]) T.push({ day: pm[2], glued: true, repaired: fixed[i] }); continue; }
+    T.push(/^\d{3}$/.test(t) && +t >= 1 && +t <= 366 ? { day: t, repaired: fixed[i] } : { other: t });
   }
   // Next to the plant code, a 3-character token with at least one digit is almost surely the
   // pack day with a misread letter (3A5, 3AS -> 345), so read letters as their look-alike digits.
@@ -418,7 +421,7 @@ function parse(text) {
   T.forEach((x, i) => {
     if (!x.day) return;
     const near = spots.has(i);
-    juls.push([x.day, x.guess ? 2 : x.repaired ? 2 : near || x.glued ? 3 : 1]);
+    juls.push([x.day, !(near || x.glued) ? 1 : x.guess || x.repaired ? 2 : 3]);
   });
   return { plant, juls, printed: pr ? pr[0].replace(/\s+/g, ' ') : null, text: up.replace(/\s+/g, ' ').trim() };
 }
@@ -449,12 +452,15 @@ async function readRegion(src, sx, sy, sw, sh, width, sizes, tally, label) {
     tally.printed = tally.printed || p.printed;
     const best = {};
     p.juls.forEach(([j, wt]) => best[j] = Math.max(best[j] || 0, wt));
-    for (const j in best) { tally.votes[j] = (tally.votes[j] || 0) + best[j]; tally.hits[j] = (tally.hits[j] || 0) + 1; }
+    for (const j in best) {
+      tally.votes[j] = (tally.votes[j] || 0) + best[j]; tally.hits[j] = (tally.hits[j] || 0) + 1;
+      if (best[j] === 3) tally.clean[j] = (tally.clean[j] || 0) + 1;
+    }
   }
   tally.text = text || tally.text;
   return text;
 }
-const newTally = () => ({ votes: {}, hits: {}, plants: {}, printed: null, text: '' });
+const newTally = () => ({ votes: {}, hits: {}, clean: {}, frames: null, plants: {}, printed: null, text: '' });
 // A small copy of an image region, for the diagnostic picture.
 function thumb(src, sx, sy, sw, sh) {
   const W = 480, c = document.createElement('canvas');
@@ -478,14 +484,28 @@ function plantVote(plants) {
   }
   return out;
 }
-// The leading day, if it is clearly ahead: at least `need` points, twice the runner-up,
-// and read in at least two separate passes (one misread can't win on its own).
-function decide(t, need) {
+// The leading day, if it is clearly ahead. It must have at least `need` points, come from at
+// least req.hits separate passes (and req.frames camera frames), include req.clean reads where
+// the digits were read cleanly next to the plant code or a time, and have at least twice the
+// points of any rival. Numbers one digit away (245 vs 345: a 3 misread as a 2) count together
+// as one rival, so a common mix-up has to be clearly outvoted before anything is shown.
+const oneOff = (a, b) => a !== b && [...a].filter((c, i) => c !== b[i]).length === 1;
+function decide(t, need, req = {}) {
   const r = Object.entries(t.votes).sort((a, b) => b[1] - a[1] || score(b[0]) - score(a[0]));
   if (!r.length) return null;
-  const [jul, n] = r[0], second = r[1] ? r[1][1] : 0;
-  const out = { jul, n, second, hits: t.hits[jul] || 0, plant: plantVote(t.plants), printed: t.printed, text: t.text };
-  return n >= need && n >= 2 * second && out.hits >= 2 ? out : Object.assign(out, { unsure: true });
+  const [jul, n] = r[0];
+  const second = r[1] ? r[1][1] : 0;
+  const nearby = r.slice(1).filter(([j]) => oneOff(j, jul)).reduce((s, [, v]) => s + v, 0);
+  const rival = Math.max(second, nearby);
+  const out = { jul, n, second: rival, hits: t.hits[jul] || 0, clean: t.clean[jul] || 0,
+    frames: t.frames ? t.frames[jul] || 0 : null, plant: plantVote(t.plants), printed: t.printed, text: t.text };
+  const anchored = n >= need && n >= 2 * rival && out.hits >= (req.hits || 2) && out.clean >= (req.clean || 0) &&
+    (!req.frames || out.frames >= req.frames);
+  // A day read with no plant code or time beside it (plant code outside the box, or misread)
+  // needs many more reads: req.stray passes over 3+ frames, and three times any rival.
+  const stray = !!req.stray && out.hits >= req.stray && (out.frames || 0) >= 3 && n >= 3 * rival;
+  const ok = anchored || stray;
+  return ok ? out : Object.assign(out, { unsure: true });
 }
 
 function accept(r) {
@@ -559,18 +579,21 @@ async function loop() {
       if (!scanning) return;
       if (t.empty) { DIAG.empty++; status('Looking for the printed code\u2026'); await new Promise(r => setTimeout(r, 80)); continue; }
       DIAG.read++;
-      recent.push(t); if (recent.length > 4) recent.shift();
-      const sum = newTally();
+      recent.push(t); if (recent.length > 5) recent.shift();
+      const sum = newTally(); sum.frames = {};
       recent.forEach(x => {
-        for (const j in x.votes) { sum.votes[j] = (sum.votes[j] || 0) + x.votes[j]; sum.hits[j] = (sum.hits[j] || 0) + x.hits[j]; }
+        for (const j in x.votes) {
+          sum.votes[j] = (sum.votes[j] || 0) + x.votes[j]; sum.hits[j] = (sum.hits[j] || 0) + x.hits[j];
+          sum.clean[j] = (sum.clean[j] || 0) + (x.clean[j] || 0); sum.frames[j] = (sum.frames[j] || 0) + 1;
+        }
         for (const p in x.plants) sum.plants[p] = (sum.plants[p] || 0) + x.plants[p];
         sum.printed = x.printed || sum.printed;
       });
       sum.text = t.text;
       seen(t.text);
-      const d = decide(sum, 6);
+      const d = decide(sum, 9, { hits: 3, clean: 2, frames: 2, stray: 6 });
       const last = DIAG.frames[DIAG.frames.length - 1];
-      if (last) last.tally = JSON.stringify(sum.votes) + ' hits ' + JSON.stringify(sum.hits);
+      if (last) last.tally = JSON.stringify(sum.votes) + ' passes ' + JSON.stringify(sum.hits) + ' clean ' + JSON.stringify(sum.clean) + ' frames ' + JSON.stringify(sum.frames);
       if (d && !d.unsure) { stopLive(); accept(d); return; }
       status(d ? 'Checking ' + d.jul + '\u2026 hold steady.' : 'Looking for the 3-digit pack day\u2026');
     } catch (e) { stopLive(); status(e.message || 'The text reader stopped. Type the number below.', true); return; }
@@ -588,7 +611,7 @@ function prepareDiag() {
   if (DIAG.mode === 'live' && DIAG.started) L.push('Scan: ' + ((performance.now() - DIAG.started) / 1000).toFixed(1) + ' s, ' +
     DIAG.read + ' frames read, ' + DIAG.blurry + ' skipped as blurry, ' + DIAG.empty + ' skipped with no text in the box');
   const r = DIAG.result;
-  L.push('Result: ' + (r ? 'day ' + r.jul + ' (' + r.n + ' pts, runner-up ' + r.second + ', ' + r.hits + ' passes)' + (r.plant ? ', plant ' + r.plant : '') : 'none accepted'), '');
+  L.push('Result: ' + (r ? 'day ' + r.jul + ' (' + r.n + ' pts, rival ' + r.second + ', ' + r.hits + ' passes, ' + r.clean + ' clean' + (r.frames != null ? ', ' + r.frames + ' frames' : '') + ')' + (r.plant ? ', plant ' + r.plant : '') : 'none accepted'), '');
   DIAG.frames.forEach((f, i) => {
     L.push('#' + (i + 1) + ' ' + f.label + ' at ' + f.at.toLocaleTimeString() + ' crop ' + f.rect.join(','));
     f.passes.forEach(p => L.push('  blur k' + p.k + ' r' + p.r + ': "' + p.raw.replace(/\s+/g, ' ') + '"  -> ' +
@@ -648,14 +671,14 @@ $('photo').addEventListener('change', async e => {
   try {
     const t = newTally();
     seen(await readRegion(img, 0, 0, img.naturalWidth, img.naturalHeight, Math.min(1600, img.naturalWidth), [0, 1, 2, [1, 1.6]], t, 'whole photo'));
-    let r = decide(t, 3);
+    let r = decide(t, 6, { hits: 2, clean: 1 });
     if (!r || r.unsure) {
       // A busy photo reads better in strips: overlapping bands, each enlarged to full width.
       const nw = img.naturalWidth, nh = img.naturalHeight, band = nh * 0.2;
       for (let y = 0; y + band <= nh + 1 && (!r || r.unsure); y += band / 2) {
         status('Looking more closely… ' + Math.round(y / nh * 100) + '%');
         await readRegion(img, 0, y, nw, Math.min(band, nh - y), 1000, [1, 2], t, 'photo strip at ' + Math.round(y / nh * 100) + '%');
-        r = decide(t, 3);
+        r = decide(t, 6, { hits: 2, clean: 1 });
       }
     }
     if (r && !r.unsure) accept(r);
@@ -675,7 +698,7 @@ $('view').addEventListener('click', async e => {
   try {
     const t = newTally();
     seen(await readRegion(photoImg, 0, sy, nw, Math.min(band, nh - sy), 1000, [0, 1, 2, [1, 1.6]], t, 'tapped band'));
-    const r = decide(t, 2);
+    const r = decide(t, 3, { hits: 2, clean: 1 });
     if (r && !r.unsure) accept(r); else prepareDiag(), status('Still no 3-digit pack day there. Try a closer photo, or type it below.', true);
   } catch (err) { status(err.message || 'The text reader stopped.', true); }
 });
