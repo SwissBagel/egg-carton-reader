@@ -1,0 +1,915 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Egg carton reader (beta)</title>
+<meta name="description" content="Point your phone camera at the code stamped on an egg carton to get the pack date and when to throw the eggs away.">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Egg beta">
+<meta name="theme-color" content="#e4ddcb">
+<link rel="apple-touch-icon" href="../icon-180.png">
+<link rel="icon" href="../icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#e4ddcb,#1b1a17);--card:light-dark(#f6f2e9,#26241f);--ink:light-dark(#1f2c4a,#e8e4da);--soft:light-dark(#5b6478,#a9a69c);--stamp:light-dark(#2d4a86,#8fb0ec);--line:light-dark(#cfc6ae,#3a372f);--bad:light-dark(#a03b22,#ef8a6f);--ok:light-dark(#2f6b3a,#8fd19c)}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Figtree,system-ui,sans-serif;overflow-x:clip}
+h1,h2{line-height:1.05;margin:0}
+button,input{font:inherit;font-size:16px}
+button{min-height:44px;border-radius:12px;border:0;padding:0 18px;font-weight:600;cursor:pointer}
+button:focus-visible,input:focus-visible,label:focus-within{outline:3px solid var(--stamp);outline-offset:2px}
+.wrap{max-width:560px;margin:0 auto;padding:20px 16px 40px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+header h1{font-size:34px;font-weight:800}
+header p{color:var(--soft);margin:6px 0 18px}
+.cups{display:flex;gap:10px;justify-content:center;margin-bottom:12px}
+.cups span{width:38px;height:22px;border-radius:0 0 22px 22px;background:var(--line)}
+.scan{background:var(--card);border-radius:20px;padding:14px;box-shadow:0 14px 34px -22px #0007}
+.view{position:relative;aspect-ratio:4/3;border-radius:14px;overflow:hidden;background:light-dark(#d6cdb6,#12110f);display:grid;place-items:center;touch-action:manipulation}
+.view video,.view img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.view img{object-fit:contain;background:#000}
+.frame{position:absolute;left:6%;right:6%;top:36%;height:28%;border:3px dashed var(--stamp);border-radius:12px;pointer-events:none;box-shadow:0 0 0 999px #0005}
+.hint{position:relative;text-align:center;color:var(--soft);padding:0 30px;font-size:15px}
+.btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:12px}
+.btns>*{flex:1 1 150px}
+.pri{background:var(--stamp);color:light-dark(#fff,#10172a)}
+.sec{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px var(--line)}
+label.sec{display:grid;place-items:center;min-height:44px;border-radius:12px;font-weight:600;cursor:pointer;position:relative}
+label.sec input{position:absolute;width:1px;height:1px;opacity:0}
+#confirm{margin-top:12px;padding:14px;border-radius:14px;border:2px solid var(--stamp);background:var(--bg)}
+#confirm[hidden]{display:none}
+#confirm p{margin:0}
+#confirm .ck{font-size:14px;color:var(--soft)}
+#confirm .cnum{font-size:40px;font-weight:800;line-height:1.1;color:var(--stamp);margin:4px 0}
+#confirm .cnum #cPlant{font-size:22px;color:var(--ink)}
+#confirm .cq{font-size:15px;margin-bottom:4px}
+#status{min-height:24px;margin:10px 2px 0;color:var(--soft);font-size:15px}
+#status.err{color:var(--bad)}
+#seen{font-size:13.5px;color:var(--soft);margin:2px 2px 0;overflow-wrap:anywhere}
+#diagRow[hidden],#diagImg[hidden]{display:none}
+#diagNote{font-size:13.5px;color:var(--soft);margin:8px 2px 0}
+#diagImg{width:100%;margin-top:8px;border-radius:10px}
+</style>
+<style>
+#update{position:sticky;top:0;z-index:5;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 16px;background:var(--stamp);color:light-dark(#fff,#10172a);font-weight:600}
+#update[hidden]{display:none}
+#update button{background:light-dark(#fff,#10172a);color:var(--stamp);min-height:40px}
+</style>
+<div id="update" role="status" hidden><span>New version available</span><button id="reloadBtn">Reload</button></div>
+<div class="wrap">
+<header>
+  <div class="cups" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
+  <h1>Egg carton reader</h1>
+  <p>Point at the code stamped on the carton's end, like <b>P1970 174</b>. The 3-digit number is the day the eggs were packed.</p>
+</header>
+
+<section class="scan" aria-label="Scan the carton">
+  <div class="view" id="view"><div class="hint" id="hint">Tap <b>Scan with camera</b> and hold the printed line inside the box.</div></div>
+  <div class="btns">
+    <button class="pri" id="liveBtn">Scan with camera</button>
+    <label class="sec">Use a photo<input id="photo" type="file" accept="image/*"></label>
+  </div>
+  <p id="status" role="status"></p>
+  <div id="confirm" hidden>
+    <p class="ck">Read from the carton</p>
+    <p class="cnum"><span id="cDay"></span> <span id="cPlant"></span></p>
+    <p class="cq">Does that match the code printed on the carton?</p>
+    <div class="btns">
+      <button class="pri" id="cYes">✓ Matches</button>
+      <button class="sec" id="cNo">✗ Scan again</button>
+    </div>
+  </div>
+  <p id="seen"></p>
+  <div class="btns" id="diagRow" hidden>
+    <button class="sec" id="diagBtn">Send to Claude</button>
+  </div>
+  <p id="diagNote"></p>
+  <img id="diagImg" alt="Diagnostic picture of the last frames" hidden>
+</section>
+
+<style>
+.result{margin-top:18px;background:var(--card);border-radius:20px;padding:20px}
+.result[hidden],.row[hidden],.hist[hidden]{display:none}
+.result .day{font-size:15px;color:var(--soft)}
+.result h2{font-size:40px;font-weight:800;color:var(--stamp);margin:2px 0 4px}
+.row{display:flex;justify-content:space-between;gap:12px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.row .k{color:var(--soft)}
+.row .v{font-weight:600}
+.row.toss{margin-top:8px;border:2px solid var(--bad);border-radius:12px;padding:12px 14px}
+.row.toss .k,.row.toss .v{color:var(--bad)}
+.age{display:inline-block;margin-top:6px;padding:4px 12px;border-radius:99px;font-weight:600;font-size:15px}
+.age.good{background:light-dark(#dcefdc,#1f3523);color:var(--ok)}
+.age.warn{background:light-dark(#f6e6c4,#3b3220);color:light-dark(#7a5300,#f1c56b)}
+.age.bad{background:light-dark(#f4d6cc,#40221a);color:var(--bad)}
+.read{font-size:14px;color:var(--soft);margin-top:12px}
+.read code{background:var(--bg);padding:2px 6px;border-radius:6px;overflow-wrap:anywhere}
+.note{font-size:13.5px;color:var(--soft);margin:14px 0 0}
+</style>
+<section class="result" id="result" hidden aria-live="polite">
+  <div class="day" id="rDay"></div>
+  <h2 id="rDate"></h2>
+  <span class="age" id="rAge"></span>
+  <div style="margin-top:12px">
+    <div class="row"><span class="k">Packed (day <span id="rJul"></span>)</span><span class="v" id="rPacked"></span></div>
+    <div class="row"><span class="k">Best quality through</span><span class="v" id="rBest"></span></div>
+    <div class="row" id="rPlantRow" hidden><span class="k">Plant number</span><span class="v" id="rPlant"></span></div>
+    <div class="row" id="rPrintedRow" hidden><span class="k">Date printed on carton</span><span class="v" id="rPrinted"></span></div>
+    <div class="row toss"><span class="k">Throw away after</span><span class="v" id="rToss"></span></div>
+  </div>
+  <p class="read" id="rRead" hidden></p>
+  <p class="note">Check the number matches the carton. Based on FDA and USDA guidance: raw eggs kept at 40°F (4°C) or colder stay safe about 3 to 5 weeks after packing. Still crack and smell each egg. A sulfur or off smell means toss it, whatever the date says.</p>
+</section>
+
+<style>
+.manual{margin-top:18px;padding:4px 2px}
+.manual h2{font-size:20px;font-weight:800;margin-bottom:8px}
+.manual form{display:flex;flex-wrap:wrap;gap:10px;align-items:end}
+.manual label{display:grid;gap:4px;font-size:14px;color:var(--soft);flex:1 1 110px}
+.manual input{min-height:44px;border-radius:12px;border:2px solid var(--line);background:var(--card);color:var(--ink);padding:0 12px}
+.manual button{flex:1 1 110px}
+.hist{margin-top:22px}
+.hist h2{font-size:20px;font-weight:800;margin-bottom:6px}
+.hist ul{list-style:none;margin:0;padding:0}
+.hist li{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--line);flex-wrap:wrap}
+.hist li span:last-child{color:var(--soft)}
+footer{margin-top:26px;font-size:13.5px;color:var(--soft)}
+footer a{color:var(--stamp)}
+</style>
+<section class="manual">
+  <h2>Or type the code</h2>
+  <form id="form">
+    <label>Pack day (001–366)<input id="day" inputmode="numeric" maxlength="3" placeholder="174" autocomplete="off"></label>
+    <label>Year<input id="year" inputmode="numeric" maxlength="4" autocomplete="off"></label>
+    <button class="pri" type="submit">Decode</button>
+  </form>
+</section>
+<section class="hist" id="hist" hidden>
+  <h2>Recent cartons</h2>
+  <ul id="histList"></ul>
+</section>
+<footer>Reading happens on your phone; photos aren't uploaded anywhere. Add this page to your Home Screen from Safari's Share menu to open it like an app. <span id="ver"></span></footer>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/ort.wasm.min.js"></script>
+<script>
+{
+const $ = id => document.getElementById(id);
+const VERSION = 'beta-2026-12-26.1';
+$('ver').textContent = 'Version ' + VERSION + ' (test version with the PaddleOCR text reader; the regular page is one folder up).';
+// "New version available" banner: version.json (published with every change) is checked when the
+// page opens, when it comes back to the foreground, and every 5 minutes. Home Screen copies can
+// otherwise keep showing an old version.
+async function checkVersion() {
+  try {
+    const r = await fetch('version.json', { cache: 'no-store' });
+    if (!r.ok) return;
+    const v = (await r.json()).version;
+    $('update').hidden = !v || v === VERSION;
+  } catch {}
+}
+$('reloadBtn').addEventListener('click', () => location.reload());
+checkVersion();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
+setInterval(checkVersion, 5 * 60 * 1000);
+// Diagnostics: the last few frames, kept so "Send to Claude" can share what the reader saw.
+const DIAG = { mode: '', frames: [], result: null, blob: null, report: '', crop: null };
+const WD = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
+const MO = ['January','February','March','April','May','June','July','August','September','October','November','December'];
+const status = (t, err) => { $('status').textContent = t || ''; $('status').className = err ? 'err' : ''; };
+const seen = t => { $('seen').textContent = t ? 'Seeing: \u201c' + t + '\u201d' : ''; };
+const today = () => { const d = new Date(); d.setHours(0,0,0,0); return d; };
+const isLeap = y => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+const dayOfYear = d => Math.round((d - new Date(d.getFullYear(),0,1)) / 864e5) + 1;
+const fmt = d => WD[d.getDay()].slice(0,3) + ', ' + MO[d.getMonth()].slice(0,3) + ' ' + d.getDate() + ', ' + d.getFullYear();
+const plus = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+// A pack date is in the past: a day number later than today's means last year.
+const guessYear = day => { const t = today(); return day > dayOfYear(t) ? t.getFullYear() - 1 : t.getFullYear(); };
+$('year').value = today().getFullYear();
+
+function show(day, year, extra) {
+  day = parseInt(day, 10); year = parseInt(year, 10);
+  const max = isLeap(year) ? 366 : 365;
+  if (!(day >= 1 && day <= max)) { status('The pack day has to be between 001 and ' + max + ' for ' + year + '.', true); return false; }
+  const packed = new Date(year, 0, day);
+  const age = Math.round((today() - packed) / 864e5);
+  $('rDay').textContent = WD[packed.getDay()];
+  $('rDate').textContent = MO[packed.getMonth()] + ' ' + packed.getDate() + ', ' + year;
+  $('rJul').textContent = String(day).padStart(3,'0');
+  $('rPacked').textContent = fmt(packed);
+  $('rBest').textContent = fmt(plus(packed, 21));
+  $('rToss').textContent = fmt(plus(packed, 35));
+  const a = $('rAge');
+  if (age < 0) { a.textContent = 'Packed in the future? Check the year.'; a.className = 'age warn'; }
+  else if (age <= 21) { a.textContent = 'Packed ' + age + (age === 1 ? ' day' : ' days') + ' ago · fresh'; a.className = 'age good'; }
+  else if (age <= 35) { a.textContent = 'Packed ' + age + ' days ago · use soon'; a.className = 'age warn'; }
+  else { a.textContent = 'Packed ' + age + ' days ago · past the toss date'; a.className = 'age bad'; }
+  const ex = extra || {};
+  $('rPlantRow').hidden = !ex.plant; $('rPlant').textContent = ex.plant ? ex.plant + (ex.plant.includes('?') ? ' (? = unclear digit)' : '') : '';
+  $('rPrintedRow').hidden = !ex.printed; $('rPrinted').textContent = ex.printed || '';
+  if (ex.text) { $('rRead').hidden = false; $('rRead').replaceChildren('Read from the carton: ', Object.assign(document.createElement('code'), { textContent: ex.text })); }
+  else $('rRead').hidden = true;
+  $('result').hidden = false;
+  $('day').value = String(day).padStart(3,'0'); $('year').value = year;
+  remember({ day, year, plant: ex.plant || '' });
+  $('result').scrollIntoView({ behavior: 'smooth', block: 'start' });
+  return true;
+}
+
+$('form').addEventListener('submit', e => {
+  e.preventDefault();
+  const d = $('day').value.trim();
+  if (!/^\d{1,3}$/.test(d)) { status('Type the 3-digit number from the carton, like 174.', true); return; }
+  if (show(d, $('year').value.trim() || guessYear(+d))) status('');
+});
+
+// ---- recent cartons (this phone only) ----
+const KEY = 'egg-reader-history';
+const load = () => { try { return JSON.parse(localStorage.getItem(KEY)) || []; } catch { return []; } };
+function remember(item) {
+  let h = load().filter(x => !(x.day === item.day && x.year === item.year));
+  h.unshift({ ...item, at: Date.now() });
+  try { localStorage.setItem(KEY, JSON.stringify(h.slice(0, 6))); } catch {}
+  drawHist();
+}
+function drawHist() {
+  const h = load();
+  $('hist').hidden = !h.length;
+  $('histList').replaceChildren(...h.map(x => {
+    const li = document.createElement('li');
+    const a = document.createElement('span'); a.textContent = 'Day ' + String(x.day).padStart(3,'0') + (x.plant ? ' · ' + x.plant : '');
+    const b = document.createElement('span'); b.textContent = 'toss after ' + fmt(plus(new Date(x.year, 0, x.day), 35));
+    li.append(a, b); return li;
+  }));
+}
+drawHist();
+
+// ---- text reading on the phone (PaddleOCR through ONNX Runtime) ----
+// Two small models, both in models/: det.onnx finds each line of text, rec.onnx reads a line.
+// They're loaded as soon as the page opens (about 12 MB, kept by the browser after the first time).
+const DICT = ['', ...'0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~!"#$%&\'()*+,-./ ', ' '];
+// Only these characters may come out of the reader; anything else is ignored.
+const ALLOW = DICT.map((c, i) => i === 0 || /^[0-9A-Za-z\-:\/# ]$/.test(c) ? i : -1).filter(i => i >= 0);
+let reader = null, readerLoading = null, queue = Promise.resolve();
+function loadReader() {
+  if (!readerLoading) {
+    if (!window.ort) return Promise.reject(new Error('The text reader didn\u2019t load. Check your connection, or type the number below.'));
+    ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/';
+    ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 2) : 1;
+    const opt = { executionProviders: ['wasm'], graphOptimizationLevel: 'all' };
+    readerLoading = Promise.race([
+      Promise.all([ort.InferenceSession.create('models/det.onnx', opt), ort.InferenceSession.create('models/rec.onnx', opt)]),
+      new Promise((_, no) => setTimeout(() => no(new Error('The text reader couldn\u2019t load. Check your connection, or type the number below.')), 90000)),
+    ]).then(([det, rec]) => { reader = { det, rec }; window.readerReady = true; return reader; }, e => { readerLoading = null; window.readerError = e.message; throw e; });
+  }
+  return readerLoading;
+}
+async function getWorker() {
+  if (reader) return reader;
+  status('Loading the text reader (first time only)\u2026');
+  return loadReader();
+}
+// Pixels of a canvas as a 1x3xHxW tensor, with each channel mapped by f.
+function tensorOf(cv, f) {
+  const w = cv.width, h = cv.height, d = cv.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+  const t = new Float32Array(3 * w * h), n = w * h;
+  for (let i = 0; i < n; i++) for (let c = 0; c < 3; c++) t[c * n + i] = f(d[i * 4 + c] / 255, c);
+  return new ort.Tensor('float32', t, [1, 3, h, w]);
+}
+function scaled(src, sx, sy, sw, sh, w, h) {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true }); x.imageSmoothingQuality = 'high';
+  x.drawImage(src, sx, sy, sw, sh, 0, 0, w, h); return c;
+}
+const MEAN = [0.485, 0.456, 0.406], STD = [0.229, 0.224, 0.225];
+// Finds the lines of text in a canvas: returns boxes [x0, y0, x1, y1] in its pixels.
+async function findLines(cv) {
+  const W = cv.width, H = cv.height, s = 640 / Math.max(W, H);
+  const nw = Math.max(32, Math.round(W * s / 32) * 32), nh = Math.max(32, Math.round(H * s / 32) * 32);
+  const out = await reader.det.run({ [reader.det.inputNames[0]]: tensorOf(scaled(cv, 0, 0, W, H, nw, nh), (v, c) => (v - MEAN[c]) / STD[c]) });
+  const p = out[reader.det.outputNames[0]].data;
+  // text probability above 0.3, widened a little so the separate dots of ink-jet print join up
+  const on = new Uint8Array(nw * nh), m = new Uint8Array(nw * nh);
+  for (let i = 0; i < on.length; i++) on[i] = p[i] > 0.3 ? 1 : 0;
+  for (let y = 0; y < nh; y++) for (let x = 0; x < nw; x++) {
+    let v = 0;
+    for (let dy = -1; dy <= 1 && !v; dy++) { const yy = y + dy; if (yy < 0 || yy >= nh) continue;
+      for (let dx = -3; dx <= 3; dx++) { const xx = x + dx; if (xx >= 0 && xx < nw && on[yy * nw + xx]) { v = 1; break; } } }
+    m[y * nw + x] = v;
+  }
+  const { lab, list } = shapes(m, nw, nh), sum = new Float32Array(list.length + 1), cnt = new Uint32Array(list.length + 1);
+  for (let i = 0; i < on.length; i++) if (on[i]) { sum[lab[i]] += p[i]; cnt[lab[i]]++; }
+  const boxes = [];
+  for (const c of list) {
+    if (c.n < 10 || !cnt[c.id] || sum[c.id] / cnt[c.id] < 0.55) continue;
+    const pad = (c.y1 - c.y0 + 1) * 0.35, kx = W / nw, ky = H / nh;
+    const b = [Math.max(0, (c.x0 - pad) * kx), Math.max(0, (c.y0 - pad) * ky), Math.min(W, (c.x1 + 1 + pad) * kx), Math.min(H, (c.y1 + 1 + pad) * ky)].map(Math.round);
+    if (b[2] - b[0] > 8 && b[3] - b[1] > 8) boxes.push(b);
+  }
+  // Join pieces of one line: dotted print can split a code into parts (17 | 4), and a part
+  // read alone loses its digits. Boxes that overlap in height and sit close together merge.
+  boxes.sort((a, b) => a[0] - b[0]);
+  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
+    const a = boxes[i], b = boxes[j], h = Math.min(a[3] - a[1], b[3] - b[1]);
+    const overlap = Math.min(a[3], b[3]) - Math.max(a[1], b[1]), gap = b[0] - a[2];
+    if (overlap > h * 0.6 && gap < h * 1.2) {
+      boxes[i] = [Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+      boxes.splice(j, 1); j = i;
+    }
+  }
+  return boxes;
+}
+// Reads one line of text (a box from findLines).
+async function readLine(cv, [x0, y0, x1, y1]) {
+  const w = x1 - x0, h = y1 - y0, nw = Math.max(16, Math.min(960, Math.round(48 * w / h)));
+  const out = await reader.rec.run({ [reader.rec.inputNames[0]]: tensorOf(scaled(cv, x0, y0, w, h, nw, 48), v => (v - 0.5) / 0.5) });
+  const o = out[reader.rec.outputNames[0]], [, T, C] = o.dims, d = o.data;
+  let s = '', prev = -1;
+  for (let t = 0; t < T; t++) {
+    let best = 0, bv = -1;
+    for (const i of ALLOW) { const v = d[t * C + i]; if (v > bv) { bv = v; best = i; } }
+    if (best !== prev && best !== 0) s += DICT[best];
+    prev = best;
+  }
+  return s.trim();
+}
+// Reads every line in a canvas, top to bottom; returns { text, ms, boxes }.
+// Lines side by side go on one line of text, separated by a space. Reads run one at a time.
+function readText(cv) {
+  const job = queue.then(async () => {
+    const t0 = performance.now();
+    try {
+      const boxes = await findLines(cv);
+      boxes.sort((a, b) => (a[1] + a[3]) - (b[1] + b[3]));
+      const rows = [];
+      for (const b of boxes) {
+        const cy = (b[1] + b[3]) / 2, r = rows.find(r => Math.abs(r.cy - cy) < (b[3] - b[1]) * 0.5);
+        r ? r.items.push(b) : rows.push({ cy, items: [b] });
+      }
+      const lines = [];
+      for (const r of rows) {
+        r.items.sort((a, b) => a[0] - b[0]);
+        const parts = [];
+        for (const b of r.items) parts.push(await readLine(cv, b));
+        lines.push(parts.filter(Boolean).join(' '));
+      }
+      return { text: lines.filter(Boolean).join('\n'), ms: Math.round(performance.now() - t0), boxes };
+    } catch (e) { return { text: '', ms: Math.round(performance.now() - t0), boxes: [], err: e.message }; }
+  });
+  queue = job.catch(() => {});
+  return job;
+}
+window.eggTest = { findLines, readText, readLine };   // for testing from the browser console
+// Start loading straight away, quietly; a scan that needs it waits for it.
+setTimeout(() => loadReader().catch(() => {}), 0);
+
+// Carton codes are printed as separate ink dots. Blurring merges the dots into strokes,
+// then a black-and-white threshold (Otsu) gives clean text. Several blur sizes are tried.
+// stretch > 1 widens the image without making it taller, for squeezed (condensed) print.
+function grayOf(src, sx, sy, sw, sh, width, stretch = 1) {
+  const w = Math.round(width * stretch), h = Math.max(1, Math.round(sh * width / sw));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(src, sx, sy, sw, sh, 0, 0, w, h);
+  const d = x.getImageData(0, 0, w, h).data, g = new Float32Array(w * h);
+  for (let i = 0; i < g.length; i++) g[i] = d[i*4] * 0.299 + d[i*4+1] * 0.587 + d[i*4+2] * 0.114;
+  return { g, w, h };
+}
+function boxBlur(src, w, h, r) {
+  const tmp = new Float32Array(src.length), out = new Float32Array(src.length);
+  for (let y = 0; y < h; y++) { let s = 0, n = 0; const o = y * w;
+    for (let x = -r; x < w + r; x++) {
+      if (x + r < w && x + r >= 0) { s += src[o + x + r]; n++; }
+      if (x - r - 1 >= 0 && x - r - 1 < w) { s -= src[o + x - r - 1]; n--; }
+      if (x >= 0 && x < w) tmp[o + x] = s / n;
+    } }
+  for (let x = 0; x < w; x++) { let s = 0, n = 0;
+    for (let y = -r; y < h + r; y++) {
+      if (y + r < h && y + r >= 0) { s += tmp[(y + r) * w + x]; n++; }
+      if (y - r - 1 >= 0 && y - r - 1 < h) { s -= tmp[(y - r - 1) * w + x]; n--; }
+      if (y >= 0 && y < h) out[y * w + x] = s / n;
+    } }
+  return out;
+}
+// Black-and-white with a local cutoff: each pixel is compared with the average brightness
+// around it, so a shadow across part of the carton doesn't turn into a black blob.
+function inkMask(g, w, h, r, R) {
+  const b = r > 0 ? boxBlur(boxBlur(g, w, h, r), w, h, r) : g;
+  const m = boxBlur(boxBlur(b, w, h, R), w, h, R);
+  const out = new Uint8Array(w * h);
+  for (let i = 0; i < out.length; i++) out[i] = b[i] < m[i] - Math.max(8, m[i] * 0.1) ? 1 : 0;
+  return out;
+}
+// Connected ink shapes: each gets its box and size. lab[] holds a shape id per pixel.
+function shapes(ink, w, h) {
+  const lab = new Int32Array(w * h), out = [], st = [];
+  for (let i = 0; i < ink.length; i++) {
+    if (!ink[i] || lab[i]) continue;
+    const id = out.length + 1, c = { id, x0: w, x1: 0, y0: h, y1: 0, n: 0 };
+    lab[i] = id; st.push(i);
+    while (st.length) {
+      const j = st.pop(), x = j % w, y = (j / w) | 0; c.n++;
+      if (x < c.x0) c.x0 = x; if (x > c.x1) c.x1 = x; if (y < c.y0) c.y0 = y; if (y > c.y1) c.y1 = y;
+      if (x > 0 && ink[j-1] && !lab[j-1]) { lab[j-1] = id; st.push(j-1); }
+      if (x < w-1 && ink[j+1] && !lab[j+1]) { lab[j+1] = id; st.push(j+1); }
+      if (y > 0 && ink[j-w] && !lab[j-w]) { lab[j-w] = id; st.push(j-w); }
+      if (y < h-1 && ink[j+w] && !lab[j+w]) { lab[j+w] = id; st.push(j+w); }
+    }
+    out.push(c);
+  }
+  return { lab, list: out };
+}
+// Black-and-white for the text reader. Shapes touching the edge (carton edges, shadows, arrows
+// cut off by the crop) and shapes far taller than a text line (~40 px here) are blanked out.
+function binarize({ g, w, h }, r) {
+  const ink = inkMask(g, w, h, r, 20), { lab, list } = shapes(ink, w, h);
+  const drop = new Uint8Array(list.length + 1);
+  // drop: shapes touching the edge, shapes taller than ~2.5 text lines, and specks far smaller
+  // than a letter (the grain of textured cartons). Lines of text are ~40 px tall here.
+  for (const c of list) if (c.x0 === 0 || c.y0 === 0 || c.x1 === w - 1 || c.y1 === h - 1 || c.y1 - c.y0 > 100 ||
+    c.n < 12 || (c.x1 - c.x0 < 4 && c.y1 - c.y0 < 4)) drop[c.id] = 1;
+  const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+  const x = cv.getContext('2d'), img = x.createImageData(w, h);
+  for (let i = 0; i < ink.length; i++) { const v = ink[i] && !drop[lab[i]] ? 0 : 255; img.data[i*4] = img.data[i*4+1] = img.data[i*4+2] = v; img.data[i*4+3] = 255; }
+  x.putImageData(img, 0, 0);
+  return cv;
+}
+// Finds the printed text inside a region and works out how much to zoom so a line of text is
+// about 40 px tall. Only letter-sized shapes that sit in a row with others count as text, so
+// big dark areas (arrows, logos, shadows, the carton's edge) and scattered specks are ignored.
+// Returns [sx, sy, sw, sh, width], or null if there's no text.
+function findText(src, sx, sy, sw, sh) {
+  const W = 600, { g, w, h } = grayOf(src, sx, sy, sw, sh, W);
+  const ink = inkMask(g, w, h, 2, 10), { list } = shapes(ink, w, h);
+  const letters = list.filter(c => {
+    const ch = c.y1 - c.y0 + 1, cw = c.x1 - c.x0 + 1;
+    return c.n >= 4 && ch >= 3 && ch < h * 0.4 && cw < w * 0.15 && c.x0 > 0 && c.y0 > 0 && c.x1 < w - 1 && c.y1 < h - 1;
+  });
+  if (letters.length > 1500) letters.length = 1500;
+  // keep shapes with at least two neighbours on the same line, close by: that's what text looks like
+  const text = letters.filter(a => {
+    const ah = a.y1 - a.y0 + 1, acy = (a.y0 + a.y1) / 2; let k = 0;
+    for (const b of letters) {
+      if (b === a) continue;
+      const bh = b.y1 - b.y0 + 1, bcy = (b.y0 + b.y1) / 2, gap = Math.max(b.x0 - a.x1, a.x0 - b.x1);
+      if (Math.abs(acy - bcy) < Math.max(ah, bh) * 0.7 && gap < Math.max(ah, bh) * 2.5 && bh < ah * 2.5 && ah < bh * 2.5 && ++k >= 2) return true;
+    }
+    return false;
+  });
+  const area = text.reduce((n, c) => n + c.n, 0);
+  if (text.length < 3 || area < Math.max(40, w * h * 0.002)) return null;
+  let x0 = w, x1 = 0, y0 = h, y1 = 0;
+  for (const c of text) { x0 = Math.min(x0, c.x0); x1 = Math.max(x1, c.x1); y0 = Math.min(y0, c.y0); y1 = Math.max(y1, c.y1); }
+  // line height: the typical run of rows covered by text shapes
+  const rows = new Array(h).fill(0);
+  for (const c of text) for (let y = c.y0; y <= c.y1; y++) rows[y]++;
+  const runs = []; let run = 0;
+  for (let y = y0; y <= y1 + 1; y++) { if (rows[y] >= 2) run++; else if (run) { if (run > 2) runs.push(run); run = 0; } }
+  runs.sort((a, b) => a - b);
+  const lineH = runs.length ? runs[Math.floor(runs.length / 2)] : (y1 - y0 + 1);
+  const padX = lineH * 1.2, padY = lineH * 0.8;
+  x0 = Math.max(0, x0 - padX); x1 = Math.min(w, x1 + padX); y0 = Math.max(0, y0 - padY); y1 = Math.min(h, y1 + padY);
+  const k = sw / w;                                   // preview px -> source px
+  const width = Math.round(Math.min(2000, Math.max(500, (x1 - x0) * 40 / Math.max(4, lineH))));
+  return [sx + x0 * k, sy + y0 * k, (x1 - x0) * k, (y1 - y0) * k, width];
+}
+
+const DIGITISH = { O: '0', Q: '0', D: '0', I: '1', L: '1', T: '1', Z: '2', S: '5', B: '8', G: '6' };
+const MONTHS = 'JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC';
+const DATE_WORDS = '(EXP(IRES?)?|SELL\\s*BY|BEST\\s*(BY|BEFORE|IF\\s*USED\\s*BY)|USE\\s*BY|BB|BBD)';
+const LOOKALIKE = Object.assign({ A: '4' }, DIGITISH);
+// A plant code with misread letters (P32S0, P3I2S0): P, then 4 digits once look-alikes are read
+// as digits and a stray thin stroke (I, L, T) is dropped. Returns a match like /^P-?(\d{4})$/.
+function plantLike(t) {
+  if (!/^P-?[0-9A-Z]{4,5}$/.test(t) || (t.match(/\d/g) || []).length < 2) return null;
+  let body = t.replace(/^P-?/, '');
+  if (body.length === 5) body = body.replace(/[ILT]/, '');
+  body = body.replace(/[OQDILTZSBGA]/g, c => LOOKALIKE[c]);
+  return /^\d{4}$/.test(body) ? [t, body, null] : null;
+}
+// The PaddleOCR reader often leaves out spaces: 31022122P1255, 18359P-1535, P1970174EXP, K326.
+// Put them back. A ~ in front of a number marks a split that had to be guessed at, so a day found
+// that way counts like a repaired read (2 points), not a clean one.
+function unglue(t) {
+  return t
+    .replace(/#/g, ' #')                                                     // P3250#21 -> P3250 #21
+    .replace(/\b[FE]-(\d{4})\b/g, 'P-$1')                                   // F-1173: a P that lost its loop
+    .replace(/(\d{3})-(P-?\d)/g, '$1 $2')                                    // 345-P3250
+    // day, packing time and plant code run together: 31022122P1255 -> 310 22:22 P1255
+    .replace(/(^|[^0-9])(\d{3})([01]\d|2[0-3])[:1;.]?([0-5]\d)\s?(?=P-?[0-9A-Z]{4})/g, '$1~$2 $3:$4 ')
+    // a line number or other digits in front of the day: 18359P-1535 -> 18 359P-1535
+    .replace(/(^|[^0-9~])(\d{1,2})(\d{3})(?=P-?[0-9A-Z]{4})/g, '$1$2 ~$3')
+    // one or two digits after the plant code are something else (a line number): 345P325021 -> 345P3250 21
+    .replace(/(P-?\d{4})(\d{1,2})(?!\d)/g, '$1 $2')
+    .replace(/(\d)([A-Z]{2,})/g, '$1 $2')                                    // P1970174EXP -> P1970174 EXP
+    .replace(/(^|[^A-Z])([A-OQ-Z])(\d{3})\b/g, '$1$2 $3');                    // K326 -> K 326
+}
+function parse(text) {
+  const up = unglue(text.toUpperCase().replace(/[|]/g, '1'));
+  const pr = up.match(new RegExp('\\b' + DATE_WORDS + '\\s*[:.]?\\s*((' + MONTHS + ')\\s?\\d{1,2}|\\d{1,2}[\\/.-]\\d{1,2}([\\/.-]\\d{2,4})?)'));
+  // Numbers that belong to a printed calendar date must never pass for the pack day:
+  // drop a date word with the date right after it (JAN 09, 01/28, 12/28/26, 01 12 2027),
+  // then any leftover month-day, 12/28/26-style date or 4-digit year.
+  const clean = up
+    .replace(new RegExp('\\b' + DATE_WORDS + '\\b\\s*[:.]?\\s*((' + MONTHS + ')[A-Z]*\\.?\\s?\\d{1,2}(,?\\s?(20)?\\d{2}\\b)?|\\d{1,2}[\\s\\/.-]\\d{1,2}([\\s\\/.-](20)?\\d{2}\\b)?)?', 'g'), ' ')
+    // month and day, plus a year only if it's 4 digits (2027) or 2 digits: a 3-digit pack day
+    // after a date (JAN 09 345) must survive
+    .replace(new RegExp('\\b(' + MONTHS + ')[A-Z]*\\.?\\s?\\d{1,2}\\b(,?\\s?(20\\d\\d|\\d\\d)\\b)?', 'g'), ' ')
+    .replace(/\b\d{1,2}[\/.-]\d{1,2}([\/.-]\d{2,4})?\b/g, ' ')
+    .replace(/\b20\d\d\b/g, ' ')
+    // a packing time like 15:05 (often printed right after the pack day: 028 15:05)
+    .replace(/\b([01]?\d|2[0-3])\s?:\s?[0-5][0-9OQD]\b/g, ' @TIME ');
+  const fixed = [];   // fixed[i]: token i only became digits by reading look-alike letters (Z45 -> 245)
+  const toks = clean.split(/[\s:]+/).filter(Boolean).map((t0, i) => {
+    const split = t0[0] === '~', t = split ? t0.slice(1) : t0;
+    fixed[i] = split;
+    if (!t) return t;
+    const digits = (t.match(/\d/g) || []).length;
+    if (t === '@TIME' || (/^P-?[0-9A-Z]{4,5}$/.test(t) && !/^P-?\d{4}$/.test(t))) return t;   // left for plantLike()
+    const m = digits >= 2 ? t.replace(/[OQDILTZSBG]/g, c => DIGITISH[c]) : t;
+    fixed[i] = split || m !== t;
+    return m;
+  });
+  // juls: [day, weight]. The pack day is printed right next to the plant code, before it
+  // (345 P3250) or after it (P1970 174), so a day touching the plant code counts three times
+  // as much as a stray number. Tokens starting with # (line numbers like #21) are skipped.
+  let plant = null, at = -1; const times = [];
+  const T = [];
+  for (let i = 0; i < toks.length; i++) {
+    const t = toks[i];
+    if (t === '@TIME') { times.push(T.length); T.push({ time: true }); continue; }
+    // a day glued to the front of the plant code: 359P-1535
+    const gb = t.match(/^([0-9A-Z]{3})(P-?[0-9A-Z]{4})$/);
+    if (gb && /\d/.test(gb[1])) {
+      const pl = gb[2].match(/^P-?(\d{4})$/) || plantLike(gb[2]);
+      if (pl) {
+        T.push(/^\d{3}$/.test(gb[1]) && +gb[1] >= 1 && +gb[1] <= 366 ? { day: gb[1], repaired: fixed[i] } : { other: gb[1] });
+        plant = 'P' + pl[1]; at = T.length; T.push({ plant: true }); continue;
+      }
+    }
+    let pm = t.match(/^P-?(\d{4})(\d{3})?$/) || plantLike(t);
+    if (!pm && /^P-?$/.test(t) && /^\d{4}$/.test(toks[i+1] || '')) { pm = [0, toks[i+1], null]; i++; }
+    if (pm) { plant = 'P' + pm[1]; at = T.length; T.push({ plant: true }); if (pm[2]) T.push({ day: pm[2], glued: true, repaired: fixed[i] }); continue; }
+    T.push(/^\d{3}$/.test(t) && +t >= 1 && +t <= 366 ? { day: t, repaired: fixed[i] } : { other: t });
+  }
+  // Next to the plant code, a 3-character token with at least one digit is almost surely the
+  // pack day with a misread letter (3A5, 3AS -> 345), so read letters as their look-alike digits.
+  // the places a pack day sits: either side of the plant code, or just before a packing time
+  const spots = new Set(at >= 0 ? [at - 1, at + 1] : []);
+  const letter = x => x && x.other && /^[A-Z]$/.test(x.other);
+  if (at >= 0 && letter(T[at + 1])) spots.add(at + 2);   // P-1173 K 326
+  if (at >= 0 && letter(T[at - 1])) spots.add(at - 2);   // 326 K P-1173
+  times.forEach(j => spots.add(j - 1));
+  spots.forEach(i => {
+    const x = T[i];
+    if (!x || !x.other || x.other.length !== 3 || !/\d/.test(x.other)) return;
+    const d = x.other.replace(/[OQDILTZSBGA]/g, c => LOOKALIKE[c]);
+    if (/^\d{3}$/.test(d) && +d >= 1 && +d <= 366) { T[i] = { day: d, repaired: true }; return; }
+    // Above 366 can't be a day. In bold ink-jet print a 5 often reads as an 8 (359 -> 389), so if
+    // reading one 8 as a 5 gives exactly one possible day, count it like a repaired read (2 points).
+    if (/^\d{3}$/.test(d) && +d > 366) {
+      const v = [...d].map((c, j) => c === '8' ? d.slice(0, j) + '5' + d.slice(j + 1) : null)
+        .filter(e => e && +e >= 1 && +e <= 366);
+      if (v.length === 1) T[i] = { day: v[0], guess: true };
+    }
+  });
+  const juls = [];
+  T.forEach((x, i) => {
+    if (!x.day) return;
+    const near = spots.has(i);
+    juls.push([x.day, !(near || x.glued) ? 1 : x.guess || x.repaired ? 2 : 3]);
+  });
+  return { plant, juls, printed: pr ? pr[0].replace(/\s+/g, ' ') : null, text: up.replace(/\s+/g, ' ').trim() };
+}
+
+// Reads one crop at a few blur sizes and adds each pass's findings to `tally`.
+async function readRegion(src, sx, sy, sw, sh, width, sizes, tally, label) {
+  const w = await getWorker();
+  const found = findText(src, sx, sy, sw, sh);
+  // No ink in the box: nothing to read. Live frames are skipped without the slow text reader.
+  if (!found && tally.skipEmpty) { tally.empty = true; return ''; }
+  [sx, sy, sw, sh, width] = found || [sx, sy, sw, sh, Math.min(1400, Math.max(800, sw))];
+  const rec = { label: label || '', at: new Date(), crop: thumb(src, sx, sy, sw, sh),
+    rect: [sx, sy, sw, sh].map(Math.round), passes: [] };
+  DIAG.frames.push(rec); if (DIAG.frames.length > 6) DIAG.frames.shift();
+  let text = '';
+  // a pass is a zoom: 1 reads the text at ~40 px per line, 1.5 a bit bigger (photos only)
+  const jobs = [...new Set(sizes.map(z => typeof z === 'number' && z > 0.5 ? z : 1))].map(z => {
+    const w2 = Math.round(width * z), h2 = Math.max(1, Math.round(sh * w2 / sw));
+    return { k: z === 1 ? 'paddle' : 'paddle x' + z, r: '', bw: scaled(src, sx, sy, sw, sh, w2, h2) };
+  });
+  const results = [];
+  for (const j of jobs) results.push(await readText(j.bw));
+  for (let n = 0; n < jobs.length; n++) {
+    const { k, r, bw } = jobs[n], data = results[n];
+    const p = parse(data.text || '');
+    rec.passes.push({ k, r, ms: data.ms, img: thumb(boxed(bw, data.boxes), 0, 0, bw.width, bw.height), raw: (data.text || '').trim().replace(/\n/g, ' / ') + (data.err ? ' [error: ' + data.err + ']' : ''), juls: p.juls, plant: p.plant });
+    if (p.text.length > text.length) text = p.text;
+    if (p.plant) tally.plants[p.plant] = (tally.plants[p.plant] || 0) + 1;
+    tally.printed = tally.printed || p.printed;
+    const best = {};
+    p.juls.forEach(([j, wt]) => best[j] = Math.max(best[j] || 0, wt));
+    for (const j in best) {
+      tally.votes[j] = (tally.votes[j] || 0) + best[j]; tally.hits[j] = (tally.hits[j] || 0) + 1;
+      if (best[j] === 3) tally.clean[j] = (tally.clean[j] || 0) + 1;
+    }
+  }
+  tally.text = text || tally.text;
+  return text;
+}
+// A copy of a pass's picture with the lines the reader found outlined in red.
+function boxed(cv, boxes) {
+  const c = scaled(cv, 0, 0, cv.width, cv.height, cv.width, cv.height), x = c.getContext('2d');
+  x.strokeStyle = '#e00'; x.lineWidth = Math.max(2, cv.width / 300);
+  (boxes || []).forEach(([x0, y0, x1, y1]) => x.strokeRect(x0, y0, x1 - x0, y1 - y0));
+  return c;
+}
+const newTally = () => ({ votes: {}, hits: {}, clean: {}, frames: null, plants: {}, printed: null, text: '' });
+// A small copy of an image region, for the diagnostic picture.
+function thumb(src, sx, sy, sw, sh) {
+  const W = 480, c = document.createElement('canvas');
+  c.width = W; c.height = Math.max(1, Math.round(sh * W / sw));
+  c.getContext('2d').drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c;
+}
+// Prefer a pack date from the last ~4 months when the votes tie.
+const score = j => { const age = (dayOfYear(today()) - +j + 366) % 366; return age <= 120 ? 1 : 0; };
+// The plant code, digit by digit: where the reads disagree about a digit (5/3/8/6 are easy to
+// mix up in ink-jet print), show ? rather than pick one. P1065 read as P1085 and P1065 -> P10?5.
+function plantVote(plants) {
+  const reads = Object.entries(plants);
+  if (!reads.length) return null;
+  let out = 'P';
+  for (let i = 1; i <= 4; i++) {
+    const c = {}; let total = 0;
+    reads.forEach(([p, n]) => { c[p[i]] = (c[p[i]] || 0) + n; total += n; });
+    const [d, n] = Object.entries(c).sort((a, b) => b[1] - a[1])[0];
+    out += Object.keys(c).length > 1 && n < total * 0.75 ? '?' : d;
+  }
+  return out;
+}
+// The leading day, if it is clearly ahead. It must have at least `need` points, come from at
+// least req.hits separate passes (and req.frames camera frames), include req.clean reads where
+// the digits were read cleanly next to the plant code or a time, and have at least twice the
+// points of any rival. Numbers one digit away (245 vs 345: a 3 misread as a 2) count together
+// as one rival, so a common mix-up has to be clearly outvoted before anything is shown.
+const oneOff = (a, b) => a !== b && [...a].filter((c, i) => c !== b[i]).length === 1;
+function decide(t, need, req = {}) {
+  const r = Object.entries(t.votes).sort((a, b) => b[1] - a[1] || score(b[0]) - score(a[0]));
+  if (!r.length) return null;
+  const [jul, n] = r[0];
+  const second = r[1] ? r[1][1] : 0;
+  const nearby = r.slice(1).filter(([j]) => oneOff(j, jul)).reduce((s, [, v]) => s + v, 0);
+  const rival = Math.max(second, nearby);
+  const out = { jul, n, second: rival, hits: t.hits[jul] || 0, clean: t.clean[jul] || 0,
+    frames: t.frames ? t.frames[jul] || 0 : null, plant: plantVote(t.plants), printed: t.printed, text: t.text };
+  // a near-miss rival (one digit off, e.g. 245 vs 345) needs a bigger margin: more than 3x
+  const margin = n >= 2 * second && n > 3 * nearby;
+  const anchored = n >= need && margin && out.hits >= (req.hits || 2) && out.clean >= (req.clean || 0) &&
+    (!req.frames || out.frames >= req.frames);
+  // A day read with no plant code or time beside it (plant code outside the box, or misread)
+  // needs many more reads: req.stray passes, each from a different frame, and three times any rival.
+  const stray = !!req.stray && out.hits >= req.stray && (out.frames || 0) >= Math.min(req.stray, 5) && n >= 3 * second && n > 3 * nearby;
+  const ok = anchored || stray;
+  return ok ? out : Object.assign(out, { unsure: true });
+}
+
+// The reader's answer is shown for a one-tap check before any dates appear.
+let pending = null;
+function accept(r) {
+  DIAG.result = r; prepareDiag();
+  status(''); seen('');
+  pending = r;
+  $('cDay').textContent = r.jul;
+  $('cPlant').textContent = r.plant || '';
+  $('result').hidden = true;
+  $('confirm').hidden = false;
+  $('cYes').focus();
+}
+$('cYes').addEventListener('click', () => {
+  if (!pending) return;
+  const r = pending; pending = null; $('confirm').hidden = true;
+  DIAG.confirmed = 'yes'; prepareDiag();
+  show(+r.jul, guessYear(+r.jul), { plant: r.plant, printed: r.printed, text: r.text });
+});
+$('cNo').addEventListener('click', () => {
+  const r = pending; pending = null; $('confirm').hidden = true;
+  DIAG.confirmed = 'no (reader said ' + (r ? r.jul : '?') + ')'; prepareDiag();
+  status('Scanning again. You can also type the number below.');
+  if (DIAG.mode === 'live') $('liveBtn').click();
+});
+
+// ---- live camera ----
+let stream = null, video = null, scanning = false;
+function stopLive() {
+  scanning = false;
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = null; video = null; $('liveBtn').textContent = 'Scan with camera';
+}
+function clearView() { const v = $('view'); v.querySelectorAll('img,video,.frame').forEach(n => n.remove()); $('hint').hidden = true; }
+
+$('liveBtn').addEventListener('click', async () => {
+  if (stream) { stopLive(); status(''); seen(''); prepareDiag(); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) { status('This browser can\u2019t use the camera here. Use a photo instead.', true); return; }
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false });
+  } catch (e) { stream = null; status('Camera not available or not allowed. Use a photo instead, or allow the camera in Settings › Safari.', true); return; }
+  clearView();
+  video = document.createElement('video'); video.playsInline = true; video.muted = true; video.srcObject = stream;
+  const fr = document.createElement('div'); fr.className = 'frame'; fr.id = 'frame';
+  $('view').append(video, fr);
+  DIAG.mode = 'live'; DIAG.frames = []; DIAG.result = null; DIAG.confirmed = null; hideDiag();
+  pending = null; $('confirm').hidden = true;
+  await video.play().catch(() => {});
+  $('liveBtn').textContent = 'Stop';
+  $('view').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  status('Hold the printed line inside the box, steady and well lit\u2026');
+  scanning = true; loop();
+});
+
+// The part of the video under the dashed box, allowing for object-fit: cover.
+function frameCrop() {
+  const el = $('view').getBoundingClientRect(), fr = $('frame').getBoundingClientRect();
+  const vw = video.videoWidth, vh = video.videoHeight, s = Math.max(el.width / vw, el.height / vh);
+  const ox = (el.width - vw * s) / 2, oy = (el.height - vh * s) / 2;
+  return [(fr.left - el.left - ox) / s, (fr.top - el.top - oy) / s, fr.width / s, fr.height / s];
+}
+
+// Each frame is read at two blur sizes (alternating pairs, so four sizes are covered every two
+// frames). Points from the last four frames are added up; the scan ends when one day clearly leads.
+const PAIRS = [[1]];
+// How sharp a region is (variance of the Laplacian on a small greyscale copy).
+function sharpness(src, sx, sy, sw, sh) {
+  const { g, w, h } = grayOf(src, sx, sy, sw, sh, 320);
+  let n = 0, sum = 0, sq = 0;
+  for (let y = 1; y < h - 1; y++) for (let x = 1; x < w - 1; x++) {
+    const i = y * w + x, l = 4 * g[i] - g[i-1] - g[i+1] - g[i-w] - g[i+w];
+    n++; sum += l; sq += l * l;
+  }
+  return n ? sq / n - (sum / n) ** 2 : 0;
+}
+async function loop() {
+  const recent = []; let f = 0, maxSharp = 0, prevOk = null;
+  DIAG.started = performance.now(); DIAG.read = 0; DIAG.blurry = 0; DIAG.empty = 0; DIAG.firstRead = 0;
+  while (scanning && video) {
+    if (!video.videoWidth) { await new Promise(r => setTimeout(r, 150)); continue; }
+    try {
+      const [sx, sy, sw, sh] = frameCrop();
+      DIAG.video = video.videoWidth + 'x' + video.videoHeight;
+      // Skip frames much blurrier than the sharpest seen so far (the camera is still focusing or moving).
+      const sh2 = sharpness(video, sx, sy, sw, sh);
+      maxSharp = Math.max(maxSharp * 0.98, sh2);
+      if (sh2 < maxSharp * 0.45) { DIAG.blurry++; status('Focusing\u2026 hold steady.'); await new Promise(r => setTimeout(r, 80)); continue; }
+      DIAG.frameStart = performance.now();
+      const t = newTally(); t.skipEmpty = true;
+      await readRegion(video, sx, sy, sw, sh, 1000, PAIRS[f++ % PAIRS.length], t, 'live frame ' + f);
+      if (!scanning) return;
+      // let the page breathe between frames, so taps (Stop) and the picture keep working
+      await new Promise(r => setTimeout(r, 20));
+      if (t.empty) { DIAG.empty++; status('Looking for the printed code\u2026'); await new Promise(r => setTimeout(r, 80)); continue; }
+      DIAG.read++;
+      if (!DIAG.firstRead) DIAG.firstRead = DIAG.frameStart;
+      t.at = performance.now();
+      if (Object.keys(t.votes).length) { recent.push(t); if (recent.length > 5) recent.shift(); }
+      while (recent.length && t.at - recent[0].at > 3000) recent.shift();
+      const sum = newTally(); sum.frames = {};
+      recent.forEach(x => {
+        for (const j in x.votes) {
+          sum.votes[j] = (sum.votes[j] || 0) + x.votes[j]; sum.hits[j] = (sum.hits[j] || 0) + x.hits[j];
+          sum.clean[j] = (sum.clean[j] || 0) + (x.clean[j] || 0); sum.frames[j] = (sum.frames[j] || 0) + 1;
+        }
+        for (const p in x.plants) sum.plants[p] = (sum.plants[p] || 0) + x.plants[p];
+        sum.printed = x.printed || sum.printed;
+      });
+      sum.text = t.text;
+      seen(t.text);
+      // one read per frame here, so a stray day needs all 5 frames in the window to agree
+      const d = decide(sum, 9, { hits: 3, clean: 2, frames: 2, stray: 5 });
+      const last = DIAG.frames[DIAG.frames.length - 1];
+      if (last) last.tally = JSON.stringify(sum.votes) + ' passes ' + JSON.stringify(sum.hits) + ' clean ' + JSON.stringify(sum.clean) + ' frames ' + JSON.stringify(sum.frames);
+      // Shown only after a second look: the same day must pass the full test on two checks in a row.
+      if (d && !d.unsure) {
+        if (prevOk === d.jul) { stopLive(); accept(d); return; }
+        prevOk = d.jul; status('Checking ' + d.jul + '\u2026 hold steady.'); continue;
+      }
+      prevOk = null;
+      status(d ? 'Checking ' + d.jul + '\u2026 hold steady.' : 'Looking for the 3-digit pack day\u2026');
+    } catch (e) { stopLive(); status(e.message || 'The text reader stopped. Type the number below.', true); return; }
+  }
+}
+
+// ---- diagnostics: "Send to Claude" ----
+function hideDiag() { $('diagRow').hidden = true; $('diagImg').hidden = true; $('diagNote').textContent = ''; }
+function prepareDiag() {
+  if (!DIAG.frames.length) return;
+  const L = [];
+  L.push('Egg carton reader diagnostics', 'Version: ' + VERSION, 'When: ' + new Date().toString(),
+    'Mode: ' + DIAG.mode, 'Device: ' + navigator.userAgent, 'Screen: ' + screen.width + 'x' + screen.height + ' @' + devicePixelRatio);
+  if (DIAG.video) L.push('Video: ' + DIAG.video);
+  if (DIAG.mode === 'live' && DIAG.started) L.push('Scan: ' + ((performance.now() - DIAG.started) / 1000).toFixed(1) + ' s, ' +
+    DIAG.read + ' frames read, ' + DIAG.blurry + ' skipped as blurry, ' + DIAG.empty + ' skipped with no text in the box' +
+    (DIAG.firstRead ? '; first readable frame to answer: ' + ((performance.now() - DIAG.firstRead) / 1000).toFixed(1) + ' s' : ''));
+  const r = DIAG.result;
+  if (DIAG.confirmed) L.push('Confirmed by you: ' + DIAG.confirmed);
+  L.push('Result: ' + (r ? 'day ' + r.jul + ' (' + r.n + ' pts, rival ' + r.second + ', ' + r.hits + ' passes, ' + r.clean + ' clean' + (r.frames != null ? ', ' + r.frames + ' frames' : '') + ')' + (r.plant ? ', plant ' + r.plant : '') : 'none accepted'), '');
+  DIAG.frames.forEach((f, i) => {
+    L.push('#' + (i + 1) + ' ' + f.label + ' at ' + f.at.toLocaleTimeString() + ' crop ' + f.rect.join(','));
+    f.passes.forEach(p => L.push('  ' + p.k + ' (' + p.ms + ' ms): "' + p.raw.replace(/\s+/g, ' ') + '"  -> ' +
+      (p.juls.length ? p.juls.map(([j, w]) => j + 'x' + w).join(' ') : 'no day') + (p.plant ? ', ' + p.plant : '')));
+    if (f.tally) L.push('  running total: ' + f.tally);
+  });
+  L.push('', 'Correct pack day on the carton: (type it here)');
+  DIAG.report = L.join('\n');
+  // Picture: each frame's camera crop, then each black-and-white pass under it.
+  const W = 480, pad = 6, line = 18;
+  let H = 0; DIAG.frames.forEach(f => { H += line + f.crop.height + pad; f.passes.forEach(p => H += p.img.height + line + pad); H += pad * 2; });
+  const c = document.createElement('canvas'); c.width = W; c.height = Math.max(40, H);
+  const x = c.getContext('2d'); x.fillStyle = '#fff'; x.fillRect(0, 0, W, c.height); x.font = '13px system-ui, sans-serif';
+  let y = 0;
+  DIAG.frames.forEach((f, i) => {
+    x.fillStyle = '#1d2bd8'; x.fillText('#' + (i + 1) + ' ' + f.label, 4, y + 14); y += line;
+    x.drawImage(f.crop, 0, y); y += f.crop.height + pad;
+    f.passes.forEach(p => {
+      x.drawImage(p.img, 0, y); y += p.img.height;
+      x.fillStyle = '#333'; x.fillText('k' + p.k + ': ' + p.raw.replace(/\s+/g, ' ').slice(0, 60), 4, y + 14); y += line + pad;
+    });
+    x.fillStyle = '#ccc'; x.fillRect(0, y + pad / 2, W, 2); y += pad * 2;
+  });
+  DIAG.blob = null;
+  c.toBlob(b => { DIAG.blob = b; }, 'image/jpeg', 0.85);
+  $('diagImg').src = c.toDataURL('image/jpeg', 0.85);
+  $('diagRow').hidden = false;
+}
+$('diagBtn').addEventListener('click', () => {
+  const text = DIAG.report;
+  // Copy the text and open the share sheet in the same tap (Safari only allows these straight from a tap).
+  const copied = navigator.clipboard && navigator.clipboard.writeText ? navigator.clipboard.writeText(text).then(() => true, () => false) : Promise.resolve(false);
+  const file = DIAG.blob && new File([DIAG.blob], 'egg-reader-diagnostics.jpg', { type: 'image/jpeg' });
+  if (file && navigator.canShare && navigator.canShare({ files: [file] })) {
+    navigator.share({ files: [file], text, title: 'Egg reader diagnostics' }).catch(() => {});
+    $('diagNote').textContent = 'Pick Claude in the share sheet. The text is also copied, so paste it into the chat if it doesn\u2019t come through.';
+  } else {
+    $('diagImg').hidden = false;
+    copied.then(ok => $('diagNote').textContent = ok
+      ? 'Copied. Paste it into the chat with Claude, and long-press the picture below to save or share it too.'
+      : 'Couldn\u2019t copy here. Long-press the picture below to save it, and send it with a note of what went wrong.');
+  }
+});
+
+// ---- photo ----
+let photoImg = null;
+$('photo').addEventListener('change', async e => {
+  const f = e.target.files && e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  stopLive(); clearView(); seen('');
+  DIAG.mode = 'photo'; DIAG.frames = []; DIAG.result = null; DIAG.confirmed = null; hideDiag();
+  pending = null; $('confirm').hidden = true;
+  const img = new Image(); img.alt = 'Your photo of the carton';
+  img.src = URL.createObjectURL(f);
+  try { await img.decode(); } catch { status('That picture couldn\u2019t be opened.', true); return; }
+  $('view').append(img); photoImg = img;
+  status('Reading the photo\u2026');
+  try {
+    const t = newTally();
+    seen(await readRegion(img, 0, 0, img.naturalWidth, img.naturalHeight, Math.min(1600, img.naturalWidth), [1, 1.5], t, 'whole photo'));
+    let r = decide(t, 6, { hits: 2, clean: 1 });
+    if (!r || r.unsure) {
+      // A busy photo reads better in strips: overlapping bands, each enlarged to full width.
+      const nw = img.naturalWidth, nh = img.naturalHeight, band = nh * 0.2;
+      for (let y = 0; y + band <= nh + 1 && (!r || r.unsure); y += band / 2) {
+        status('Looking more closely… ' + Math.round(y / nh * 100) + '%');
+        await readRegion(img, 0, y, nw, Math.min(band, nh - y), 1000, [1], t, 'photo strip at ' + Math.round(y / nh * 100) + '%');
+        r = decide(t, 6, { hits: 2, clean: 1 });
+      }
+    }
+    if (r && !r.unsure) accept(r);
+    else { status('Tap the printed line in the photo to read just that part, or type the number below.', true); prepareDiag(); }
+  } catch (err) { status(err.message || 'The text reader stopped. Type the number below.', true); }
+});
+
+// Tap a line in the photo to read a band around it.
+$('view').addEventListener('click', async e => {
+  if (!photoImg || e.target !== photoImg) return;
+  const el = photoImg.getBoundingClientRect(), nw = photoImg.naturalWidth, nh = photoImg.naturalHeight;
+  const s = Math.min(el.width / nw, el.height / nh), ox = (el.width - nw * s) / 2, oy = (el.height - nh * s) / 2;
+  const y = (e.clientY - el.top - oy) / s;
+  if (y < 0 || y > nh) return;
+  const band = nh * 0.14, sy = Math.max(0, y - band / 2);
+  status('Reading that line\u2026');
+  try {
+    const t = newTally();
+    seen(await readRegion(photoImg, 0, sy, nw, Math.min(band, nh - sy), 1000, [1, 1.5], t, 'tapped band'));
+    const r = decide(t, 3, { hits: 2, clean: 1 });
+    if (r && !r.unsure) accept(r); else prepareDiag(), status('Still no 3-digit pack day there. Try a closer photo, or type it below.', true);
+  } catch (err) { status(err.message || 'The text reader stopped.', true); }
+});
+}
+</script>
+</body>
+</html>

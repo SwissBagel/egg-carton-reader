@@ -21,6 +21,22 @@ On iPhone: open the link in Safari, then **Share › Add to Home Screen** to get
 
 There's also a Claude artifact version, in the private `web-tools` repo under `life/egg-carton-reader`, that uses Claude to read the photo.
 
+## Test version (beta)
+
+https://swissbagel.github.io/egg-carton-reader/beta/ is a test copy that reads with PaddleOCR instead of
+Tesseract. It keeps the same text finding, voting and safety rules, confirmation tap, diagnostics and
+update banner; the regular page stays on Tesseract until the beta proves better.
+
+- `beta/models/det.onnx` finds the lines of text (PaddleOCR PP-OCRv4 detection, 4.7 MB) and
+  `beta/models/rec.onnx` reads each line (PaddleOCR English PP-OCRv4 recognition, 7.7 MB). They run on the
+  phone with ONNX Runtime Web (loaded from jsDelivr), so nothing is uploaded. PaddleOCR is Apache-2.0
+  licensed; see `beta/models/LICENSE-PaddleOCR.txt`.
+- This reader often leaves out spaces, so text is split before parsing: `31022122P1255` becomes
+  `310 22:22 P1255`, `18359P-1535` becomes `18 359P-1535`, `P1970174EXP` becomes `P1970174 EXP`. A day found
+  by such a guessed split counts like a repaired read, not a clean one.
+- One read per camera frame; a day with no plant code beside it needs all 5 frames in the window to agree.
+- `beta/version.json` and `VERSION` in `beta/index.html` carry the beta's own version (`beta-…`).
+
 ## Publishing
 
 GitHub Pages serves `main` from the repo root (`Settings › Pages`). A push to `main` updates the live page within a minute or two.
