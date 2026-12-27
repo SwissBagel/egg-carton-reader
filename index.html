@@ -43,6 +43,13 @@ header p{color:var(--soft);margin:6px 0 18px}
 .sec{background:transparent;color:var(--ink);box-shadow:inset 0 0 0 2px var(--line)}
 label.sec{display:grid;place-items:center;min-height:44px;border-radius:12px;font-weight:600;cursor:pointer;position:relative}
 label.sec input{position:absolute;width:1px;height:1px;opacity:0}
+#confirm{margin-top:12px;padding:14px;border-radius:14px;border:2px solid var(--stamp);background:var(--bg)}
+#confirm[hidden]{display:none}
+#confirm p{margin:0}
+#confirm .ck{font-size:14px;color:var(--soft)}
+#confirm .cnum{font-size:40px;font-weight:800;line-height:1.1;color:var(--stamp);margin:4px 0}
+#confirm .cnum #cPlant{font-size:22px;color:var(--ink)}
+#confirm .cq{font-size:15px;margin-bottom:4px}
 #status{min-height:24px;margin:10px 2px 0;color:var(--soft);font-size:15px}
 #status.err{color:var(--bad)}
 #seen{font-size:13.5px;color:var(--soft);margin:2px 2px 0;overflow-wrap:anywhere}
@@ -50,6 +57,12 @@ label.sec input{position:absolute;width:1px;height:1px;opacity:0}
 #diagNote{font-size:13.5px;color:var(--soft);margin:8px 2px 0}
 #diagImg{width:100%;margin-top:8px;border-radius:10px}
 </style>
+<style>
+#update{position:sticky;top:0;z-index:5;display:flex;gap:12px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 16px;background:var(--stamp);color:light-dark(#fff,#10172a);font-weight:600}
+#update[hidden]{display:none}
+#update button{background:light-dark(#fff,#10172a);color:var(--stamp);min-height:40px}
+</style>
+<div id="update" role="status" hidden><span>New version available</span><button id="reloadBtn">Reload</button></div>
 <div class="wrap">
 <header>
   <div class="cups" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span></div>
@@ -64,6 +77,15 @@ label.sec input{position:absolute;width:1px;height:1px;opacity:0}
     <label class="sec">Use a photo<input id="photo" type="file" accept="image/*"></label>
   </div>
   <p id="status" role="status"></p>
+  <div id="confirm" hidden>
+    <p class="ck">Read from the carton</p>
+    <p class="cnum"><span id="cDay"></span> <span id="cPlant"></span></p>
+    <p class="cq">Does that match the code printed on the carton?</p>
+    <div class="btns">
+      <button class="pri" id="cYes">✓ Matches</button>
+      <button class="sec" id="cNo">✗ Scan again</button>
+    </div>
+  </div>
   <p id="seen"></p>
   <div class="btns" id="diagRow" hidden>
     <button class="sec" id="diagBtn">Send to Claude</button>
@@ -139,8 +161,23 @@ footer a{color:var(--stamp)}
 <script>
 {
 const $ = id => document.getElementById(id);
-const VERSION = '2026-12-23.14';
+const VERSION = '2026-12-23.15';
 $('ver').textContent = 'Version ' + VERSION + '.';
+// "New version available" banner: version.json (published with every change) is checked when the
+// page opens, when it comes back to the foreground, and every 5 minutes. Home Screen copies can
+// otherwise keep showing an old version.
+async function checkVersion() {
+  try {
+    const r = await fetch('version.json', { cache: 'no-store' });
+    if (!r.ok) return;
+    const v = (await r.json()).version;
+    $('update').hidden = !v || v === VERSION;
+  } catch {}
+}
+$('reloadBtn').addEventListener('click', () => location.reload());
+checkVersion();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
+setInterval(checkVersion, 5 * 60 * 1000);
 // Diagnostics: the last few frames, kept so "Send to Claude" can share what the reader saw.
 const DIAG = { mode: '', frames: [], result: null, blob: null, report: '', crop: null };
 const WD = ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'];
@@ -215,23 +252,52 @@ drawHist();
 
 // ---- text reading on the phone (Tesseract) ----
 let worker = null;
-async function getWorker() {
-  if (worker) return worker;
-  if (!window.Tesseract) throw new Error('The text reader didn\u2019t load. Check your connection, or type the number below.');
-  status('Loading the text reader (first time only)\u2026');
-  // If the reader's files can't be fetched, createWorker can hang, so give up after a minute.
-  const made = Tesseract.createWorker('eng', 1, {
+// Two text readers run side by side, so a frame's two passes are read at the same time.
+// They're loaded as soon as the page opens, so the first scan doesn't wait for them.
+let pool = null, poolLoading = null;
+async function makeWorker() {
+  const w = await Tesseract.createWorker('eng', 1, {
     langPath: 'https://cdn.jsdelivr.net/npm/@tesseract.js-data/eng@1.0.0/4.0.0_best_int',
     errorHandler: () => {},
   });
-  const w = await Promise.race([made, new Promise((_, no) => setTimeout(() => no(new Error('The text reader couldn\u2019t load. Check your connection, or type the number below.')), 60000))]);
-  worker = w;
-  await worker.setParameters({
+  await w.setParameters({
     tessedit_char_whitelist: 'P0123456789-:/# ABCDEFGHIJKLMNOPQRSTUVWXYZ',
     tessedit_pageseg_mode: '6',
   });
-  return worker;
+  return w;
 }
+function loadPool() {
+  if (!poolLoading) {
+    if (!window.Tesseract) return Promise.reject(new Error('The text reader didn\u2019t load. Check your connection, or type the number below.'));
+    // If the reader's files can't be fetched, createWorker can hang, so give up after a minute.
+    poolLoading = Promise.race([
+      Promise.all([makeWorker(), makeWorker()]),
+      new Promise((_, no) => setTimeout(() => no(new Error('The text reader couldn\u2019t load. Check your connection, or type the number below.')), 60000)),
+    ]).then(ws => (pool = { free: ws, queue: [] }), e => { poolLoading = null; throw e; });
+  }
+  return poolLoading;
+}
+async function getWorker() {
+  if (pool) return pool;
+  status('Loading the text reader (first time only)\u2026');
+  return loadPool();
+}
+// Reads one image on whichever reader is free; returns { text, ms }.
+function readText(img) {
+  return new Promise(done => {
+    const go = async () => {
+      const w = pool.free.pop(), t0 = performance.now();
+      try {
+        const { data } = await w.recognize(img, {}, { text: true, blocks: false, hocr: false, tsv: false });
+        done({ text: data.text || '', ms: Math.round(performance.now() - t0) });
+      } catch (e) { done({ text: '', ms: Math.round(performance.now() - t0) }); }
+      finally { pool.free.push(w); const next = pool.queue.shift(); if (next) next(); }
+    };
+    pool.free.length ? go() : pool.queue.push(go);
+  });
+}
+// Start loading straight away, quietly; a scan that needs it waits for it.
+setTimeout(() => loadPool().catch(() => {}), 0);
 
 // Carton codes are printed as separate ink dots. Blurring merges the dots into strokes,
 // then a black-and-white threshold (Otsu) gives clean text. Several blur sizes are tried.
@@ -294,7 +360,10 @@ function shapes(ink, w, h) {
 function binarize({ g, w, h }, r) {
   const ink = inkMask(g, w, h, r, 20), { lab, list } = shapes(ink, w, h);
   const drop = new Uint8Array(list.length + 1);
-  for (const c of list) if (c.x0 === 0 || c.y0 === 0 || c.x1 === w - 1 || c.y1 === h - 1 || c.y1 - c.y0 > 100) drop[c.id] = 1;
+  // drop: shapes touching the edge, shapes taller than ~2.5 text lines, and specks far smaller
+  // than a letter (the grain of textured cartons). Lines of text are ~40 px tall here.
+  for (const c of list) if (c.x0 === 0 || c.y0 === 0 || c.x1 === w - 1 || c.y1 === h - 1 || c.y1 - c.y0 > 100 ||
+    c.n < 12 || (c.x1 - c.x0 < 4 && c.y1 - c.y0 < 4)) drop[c.id] = 1;
   const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
   const x = cv.getContext('2d'), img = x.createImageData(w, h);
   for (let i = 0; i < ink.length; i++) { const v = ink[i] && !drop[lab[i]] ? 0 : 255; img.data[i*4] = img.data[i*4+1] = img.data[i*4+2] = v; img.data[i*4+3] = 255; }
@@ -403,6 +472,9 @@ function parse(text) {
   // pack day with a misread letter (3A5, 3AS -> 345), so read letters as their look-alike digits.
   // the places a pack day sits: either side of the plant code, or just before a packing time
   const spots = new Set(at >= 0 ? [at - 1, at + 1] : []);
+  const letter = x => x && x.other && /^[A-Z]$/.test(x.other);
+  if (at >= 0 && letter(T[at + 1])) spots.add(at + 2);   // P-1173 K 326
+  if (at >= 0 && letter(T[at - 1])) spots.add(at - 2);   // 326 K P-1173
   times.forEach(j => spots.add(j - 1));
   spots.forEach(i => {
     const x = T[i];
@@ -439,14 +511,18 @@ async function readRegion(src, sx, sy, sw, sh, width, sizes, tally, label) {
   DIAG.frames.push(rec); if (DIAG.frames.length > 6) DIAG.frames.shift();
   let text = '';
   const wide = {};
-  for (const sz of sizes) {
+  // Prepare every pass first, then read them all at once on the two readers.
+  const jobs = sizes.map(sz => {
     // a pass is a blur size, or [blur, stretch]: e.g. [1, 1.6] reads squeezed print 1.6x wider
     const [k, st] = Array.isArray(sz) ? sz : [sz, 1];
     const g2 = st === 1 ? gray : (wide[st] = wide[st] || grayOf(src, sx, sy, sw, sh, width, st));
-    const r = k, bw = binarize(g2, r);
-    const { data } = await w.recognize(bw);
+    return { k, st, r: k, bw: binarize(g2, k) };
+  });
+  const results = await Promise.all(jobs.map(j => readText(j.bw)));
+  for (let n = 0; n < jobs.length; n++) {
+    const { k, st, r, bw } = jobs[n], data = results[n];
     const p = parse(data.text || '');
-    rec.passes.push({ k: st === 1 ? k : k + ' x' + st, r, img: thumb(bw, 0, 0, bw.width, bw.height), raw: (data.text || '').trim(), juls: p.juls, plant: p.plant });
+    rec.passes.push({ k: st === 1 ? k : k + ' x' + st, r, ms: data.ms, img: thumb(bw, 0, 0, bw.width, bw.height), raw: (data.text || '').trim(), juls: p.juls, plant: p.plant });
     if (p.text.length > text.length) text = p.text;
     if (p.plant) tally.plants[p.plant] = (tally.plants[p.plant] || 0) + 1;
     tally.printed = tally.printed || p.printed;
@@ -499,20 +575,41 @@ function decide(t, need, req = {}) {
   const rival = Math.max(second, nearby);
   const out = { jul, n, second: rival, hits: t.hits[jul] || 0, clean: t.clean[jul] || 0,
     frames: t.frames ? t.frames[jul] || 0 : null, plant: plantVote(t.plants), printed: t.printed, text: t.text };
-  const anchored = n >= need && n >= 2 * rival && out.hits >= (req.hits || 2) && out.clean >= (req.clean || 0) &&
+  // a near-miss rival (one digit off, e.g. 245 vs 345) needs a bigger margin: more than 3x
+  const margin = n >= 2 * second && n > 3 * nearby;
+  const anchored = n >= need && margin && out.hits >= (req.hits || 2) && out.clean >= (req.clean || 0) &&
     (!req.frames || out.frames >= req.frames);
   // A day read with no plant code or time beside it (plant code outside the box, or misread)
   // needs many more reads: req.stray passes over 3+ frames, and three times any rival.
-  const stray = !!req.stray && out.hits >= req.stray && (out.frames || 0) >= 3 && n >= 3 * rival;
+  const stray = !!req.stray && out.hits >= req.stray && (out.frames || 0) >= 3 && n >= 3 * second && n > 3 * nearby;
   const ok = anchored || stray;
   return ok ? out : Object.assign(out, { unsure: true });
 }
 
+// The reader's answer is shown for a one-tap check before any dates appear.
+let pending = null;
 function accept(r) {
   DIAG.result = r; prepareDiag();
   status(''); seen('');
-  show(+r.jul, guessYear(+r.jul), { plant: r.plant, printed: r.printed, text: r.text });
+  pending = r;
+  $('cDay').textContent = r.jul;
+  $('cPlant').textContent = r.plant || '';
+  $('result').hidden = true;
+  $('confirm').hidden = false;
+  $('cYes').focus();
 }
+$('cYes').addEventListener('click', () => {
+  if (!pending) return;
+  const r = pending; pending = null; $('confirm').hidden = true;
+  DIAG.confirmed = 'yes'; prepareDiag();
+  show(+r.jul, guessYear(+r.jul), { plant: r.plant, printed: r.printed, text: r.text });
+});
+$('cNo').addEventListener('click', () => {
+  const r = pending; pending = null; $('confirm').hidden = true;
+  DIAG.confirmed = 'no (reader said ' + (r ? r.jul : '?') + ')'; prepareDiag();
+  status('Scanning again. You can also type the number below.');
+  if (DIAG.mode === 'live') $('liveBtn').click();
+});
 
 // ---- live camera ----
 let stream = null, video = null, scanning = false;
@@ -533,7 +630,8 @@ $('liveBtn').addEventListener('click', async () => {
   video = document.createElement('video'); video.playsInline = true; video.muted = true; video.srcObject = stream;
   const fr = document.createElement('div'); fr.className = 'frame'; fr.id = 'frame';
   $('view').append(video, fr);
-  DIAG.mode = 'live'; DIAG.frames = []; DIAG.result = null; hideDiag();
+  DIAG.mode = 'live'; DIAG.frames = []; DIAG.result = null; DIAG.confirmed = null; hideDiag();
+  pending = null; $('confirm').hidden = true;
   await video.play().catch(() => {});
   $('liveBtn').textContent = 'Stop';
   $('view').scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -563,8 +661,8 @@ function sharpness(src, sx, sy, sw, sh) {
   return n ? sq / n - (sum / n) ** 2 : 0;
 }
 async function loop() {
-  const recent = []; let f = 0, maxSharp = 0;
-  DIAG.started = performance.now(); DIAG.read = 0; DIAG.blurry = 0; DIAG.empty = 0;
+  const recent = []; let f = 0, maxSharp = 0, prevOk = null;
+  DIAG.started = performance.now(); DIAG.read = 0; DIAG.blurry = 0; DIAG.empty = 0; DIAG.firstRead = 0;
   while (scanning && video) {
     if (!video.videoWidth) { await new Promise(r => setTimeout(r, 150)); continue; }
     try {
@@ -574,12 +672,16 @@ async function loop() {
       const sh2 = sharpness(video, sx, sy, sw, sh);
       maxSharp = Math.max(maxSharp * 0.98, sh2);
       if (sh2 < maxSharp * 0.45) { DIAG.blurry++; status('Focusing\u2026 hold steady.'); await new Promise(r => setTimeout(r, 80)); continue; }
+      DIAG.frameStart = performance.now();
       const t = newTally(); t.skipEmpty = true;
       await readRegion(video, sx, sy, sw, sh, 1000, PAIRS[f++ % PAIRS.length], t, 'live frame ' + f);
       if (!scanning) return;
       if (t.empty) { DIAG.empty++; status('Looking for the printed code\u2026'); await new Promise(r => setTimeout(r, 80)); continue; }
       DIAG.read++;
-      recent.push(t); if (recent.length > 5) recent.shift();
+      if (!DIAG.firstRead) DIAG.firstRead = DIAG.frameStart;
+      t.at = performance.now();
+      if (Object.keys(t.votes).length) { recent.push(t); if (recent.length > 5) recent.shift(); }
+      while (recent.length && t.at - recent[0].at > 3000) recent.shift();
       const sum = newTally(); sum.frames = {};
       recent.forEach(x => {
         for (const j in x.votes) {
@@ -594,7 +696,12 @@ async function loop() {
       const d = decide(sum, 9, { hits: 3, clean: 2, frames: 2, stray: 6 });
       const last = DIAG.frames[DIAG.frames.length - 1];
       if (last) last.tally = JSON.stringify(sum.votes) + ' passes ' + JSON.stringify(sum.hits) + ' clean ' + JSON.stringify(sum.clean) + ' frames ' + JSON.stringify(sum.frames);
-      if (d && !d.unsure) { stopLive(); accept(d); return; }
+      // Shown only after a second look: the same day must pass the full test on two checks in a row.
+      if (d && !d.unsure) {
+        if (prevOk === d.jul) { stopLive(); accept(d); return; }
+        prevOk = d.jul; status('Checking ' + d.jul + '\u2026 hold steady.'); continue;
+      }
+      prevOk = null;
       status(d ? 'Checking ' + d.jul + '\u2026 hold steady.' : 'Looking for the 3-digit pack day\u2026');
     } catch (e) { stopLive(); status(e.message || 'The text reader stopped. Type the number below.', true); return; }
   }
@@ -609,12 +716,14 @@ function prepareDiag() {
     'Mode: ' + DIAG.mode, 'Device: ' + navigator.userAgent, 'Screen: ' + screen.width + 'x' + screen.height + ' @' + devicePixelRatio);
   if (DIAG.video) L.push('Video: ' + DIAG.video);
   if (DIAG.mode === 'live' && DIAG.started) L.push('Scan: ' + ((performance.now() - DIAG.started) / 1000).toFixed(1) + ' s, ' +
-    DIAG.read + ' frames read, ' + DIAG.blurry + ' skipped as blurry, ' + DIAG.empty + ' skipped with no text in the box');
+    DIAG.read + ' frames read, ' + DIAG.blurry + ' skipped as blurry, ' + DIAG.empty + ' skipped with no text in the box' +
+    (DIAG.firstRead ? '; first readable frame to answer: ' + ((performance.now() - DIAG.firstRead) / 1000).toFixed(1) + ' s' : ''));
   const r = DIAG.result;
+  if (DIAG.confirmed) L.push('Confirmed by you: ' + DIAG.confirmed);
   L.push('Result: ' + (r ? 'day ' + r.jul + ' (' + r.n + ' pts, rival ' + r.second + ', ' + r.hits + ' passes, ' + r.clean + ' clean' + (r.frames != null ? ', ' + r.frames + ' frames' : '') + ')' + (r.plant ? ', plant ' + r.plant : '') : 'none accepted'), '');
   DIAG.frames.forEach((f, i) => {
     L.push('#' + (i + 1) + ' ' + f.label + ' at ' + f.at.toLocaleTimeString() + ' crop ' + f.rect.join(','));
-    f.passes.forEach(p => L.push('  blur k' + p.k + ' r' + p.r + ': "' + p.raw.replace(/\s+/g, ' ') + '"  -> ' +
+    f.passes.forEach(p => L.push('  blur k' + p.k + ' r' + p.r + ' (' + p.ms + ' ms): "' + p.raw.replace(/\s+/g, ' ') + '"  -> ' +
       (p.juls.length ? p.juls.map(([j, w]) => j + 'x' + w).join(' ') : 'no day') + (p.plant ? ', ' + p.plant : '')));
     if (f.tally) L.push('  running total: ' + f.tally);
   });
@@ -662,7 +771,8 @@ $('photo').addEventListener('change', async e => {
   const f = e.target.files && e.target.files[0]; e.target.value = '';
   if (!f) return;
   stopLive(); clearView(); seen('');
-  DIAG.mode = 'photo'; DIAG.frames = []; DIAG.result = null; hideDiag();
+  DIAG.mode = 'photo'; DIAG.frames = []; DIAG.result = null; DIAG.confirmed = null; hideDiag();
+  pending = null; $('confirm').hidden = true;
   const img = new Image(); img.alt = 'Your photo of the carton';
   img.src = URL.createObjectURL(f);
   try { await img.decode(); } catch { status('That picture couldn\u2019t be opened.', true); return; }
