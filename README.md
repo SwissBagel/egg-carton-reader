@@ -35,6 +35,11 @@ update banner; the regular page stays on Tesseract until the beta proves better.
   `310 22:22 P1255`, `18359P-1535` becomes `18 359P-1535`, `P1970174EXP` becomes `P1970174 EXP`. A day found
   by such a guessed split counts like a repaired read, not a clean one.
 - One read per camera frame; a day with no plant code beside it needs all 5 frames in the window to agree.
+- **Printed date check (beta only for now):** when 2+ reads agree on the printed date (`SELL BY JAN 09`,
+  `SELL BY: JAN/03/27`, `JAN 10 2027`), days that can't fit before it are dropped from the vote: at most 30
+  days before a sell-by date, 45 before other dates (USDA). If no day fits, the date is ignored. A 3-digit
+  number right beside `SELL BY` (`14 339 SELL BY`) counts like one beside the plant code, so cartons with no
+  plant code can still be read.
 - `beta/version.json` and `VERSION` in `beta/index.html` carry the beta's own version (`beta-…`).
 
 ## Publishing

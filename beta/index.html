@@ -161,7 +161,7 @@ footer a{color:var(--stamp)}
 <script>
 {
 const $ = id => document.getElementById(id);
-const VERSION = 'beta-2026-12-26.1';
+const VERSION = 'beta-2026-12-29.1';
 $('ver').textContent = 'Version ' + VERSION + ' (test version with the PaddleOCR text reader; the regular page is one folder up).';
 // "New version available" banner: version.json (published with every change) is checked when the
 // page opens, when it comes back to the foreground, and every 5 minutes. Home Screen copies can
@@ -482,7 +482,7 @@ function findText(src, sx, sy, sw, sh) {
 
 const DIGITISH = { O: '0', Q: '0', D: '0', I: '1', L: '1', T: '1', Z: '2', S: '5', B: '8', G: '6' };
 const MONTHS = 'JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC';
-const DATE_WORDS = '(EXP(IRES?)?|SELL\\s*BY|BEST\\s*(BY|BEFORE|IF\\s*USED\\s*BY)|USE\\s*BY|BB|BBD)';
+const DATE_WORDS = '(EXP(IRES?)?|SELL\\s*B[A-Z]{0,2}|BEST\\s*(BY|BEFORE|IF\\s*USED\\s*BY)|USE\\s*BY|BB|BBD)';
 const LOOKALIKE = Object.assign({ A: '4' }, DIGITISH);
 // A plant code with misread letters (P32S0, P3I2S0): P, then 4 digits once look-alikes are read
 // as digits and a stray thin stroke (I, L, T) is dropped. Returns a match like /^P-?(\d{4})$/.
@@ -510,17 +510,61 @@ function unglue(t) {
     .replace(/(\d)([A-Z]{2,})/g, '$1 $2')                                    // P1970174EXP -> P1970174 EXP
     .replace(/(^|[^A-Z])([A-OQ-Z])(\d{3})\b/g, '$1$2 $3');                    // K326 -> K 326
 }
+// The sell-by (or best-by) date printed on the carton, as { key, kind, date }, or null.
+// Reads JAN 09, JAN/03/27, JAN 10 2027, SELL BY 01/28 and 12/28/26. A date with no year is the
+// one closest to today. kind 'sell' (SELL BY) or 'best' (anything else, or no date word).
+function printedDate(up) {
+  const fix = d => d.replace(/[OQD]/g, '0').replace(/[IL]/g, '1');
+  let m = up.match(new RegExp('(' + DATE_WORDS + ')?[\\s:.]*\\b(' + MONTHS + ')[A-Z]*\\.?[\\s\\/.-]{0,2}([0-9OQDIL]{1,2})\\b(?:,?[\\s\\/.-]{0,2}(20\\d\\d|\\d\\d)\\b)?'));
+  let mo, dd, yy, word;
+  if (m) { word = m[1]; mo = MONTHS.split('|').indexOf(m[m.length - 3]); dd = +fix(m[m.length - 2]); yy = m[m.length - 1]; }
+  else {
+    m = up.match(new RegExp('\\b' + DATE_WORDS + '\\b[\\s:.]*(\\d{1,2})[\\/.-](\\d{1,2})(?:[\\/.-](\\d{2,4}))?\\b'));
+    if (!m) return null;
+    word = m[1]; mo = +m[m.length - 3] - 1; dd = +m[m.length - 2]; yy = m[m.length - 1];
+  }
+  if (!(mo >= 0 && mo <= 11 && dd >= 1 && dd <= 31)) return null;
+  const t = today();
+  let y = yy ? (yy.length === 2 ? 2000 + +yy : +yy) : null;
+  if (y == null) {
+    y = [t.getFullYear() - 1, t.getFullYear(), t.getFullYear() + 1]
+      .sort((a, b) => Math.abs(new Date(a, mo, dd) - t) - Math.abs(new Date(b, mo, dd) - t))[0];
+  }
+  const date = new Date(y, mo, dd);
+  if (date.getMonth() !== mo || Math.abs(date - t) > 400 * 864e5) return null;
+  const kind = word && /^SELL/.test(word) ? 'sell' : 'best';
+  return { key: y + '-' + String(mo + 1).padStart(2, '0') + '-' + String(dd).padStart(2, '0'), kind, date };
+}
+// Eggs are packed at most 30 days before a sell-by date and 45 before other printed dates
+// (USDA). True if pack day `day` fits before printed date `by`, allowing for the year change.
+function fitsDate(day, by) {
+  const gap = by.kind === 'sell' ? 30 : 45;
+  return [by.date.getFullYear(), by.date.getFullYear() - 1].some(y => {
+    const max = isLeap(y) ? 366 : 365; if (+day > max) return false;
+    const diff = Math.round((by.date - new Date(y, 0, +day)) / 864e5);
+    return diff >= 0 && diff <= gap;
+  });
+}
+// The printed date most reads agree on: 2+ reads and at least twice any other date. A SELL BY
+// reading of the same date makes it a sell-by date.
+function agreedDate(dates) {
+  const r = Object.entries(dates || {}).sort((a, b) => b[1].n - a[1].n);
+  if (!r.length || r[0][1].n < 2 || (r[1] && r[0][1].n < 2 * r[1][1].n)) return null;
+  return r[0][1];
+}
 function parse(text) {
   const up = unglue(text.toUpperCase().replace(/[|]/g, '1'));
   const pr = up.match(new RegExp('\\b' + DATE_WORDS + '\\s*[:.]?\\s*((' + MONTHS + ')\\s?\\d{1,2}|\\d{1,2}[\\/.-]\\d{1,2}([\\/.-]\\d{2,4})?)'));
   // Numbers that belong to a printed calendar date must never pass for the pack day:
   // drop a date word with the date right after it (JAN 09, 01/28, 12/28/26, 01 12 2027),
   // then any leftover month-day, 12/28/26-style date or 4-digit year.
+  // A date word becomes @DATE: the pack day is often printed right beside it (14 339 SELL BY).
   const clean = up
-    .replace(new RegExp('\\b' + DATE_WORDS + '\\b\\s*[:.]?\\s*((' + MONTHS + ')[A-Z]*\\.?\\s?\\d{1,2}(,?\\s?(20)?\\d{2}\\b)?|\\d{1,2}[\\s\\/.-]\\d{1,2}([\\s\\/.-](20)?\\d{2}\\b)?)?', 'g'), ' ')
+    .replace(new RegExp('\\b' + DATE_WORDS + '\\b\\s*[:.]?\\s*((' + MONTHS + ')[A-Z]*\\.?[\\s\\/.-]?\\d{1,2}(,?[\\s\\/.-]?(20)?\\d{2}\\b)?|\\d{1,2}[\\s\\/.-]\\d{1,2}([\\s\\/.-](20)?\\d{2}\\b)?)?', 'g'),
+      (m, w) => /^BBD?$/.test(w) && m.trim() === w ? ' ' : ' @DATE ')
     // month and day, plus a year only if it's 4 digits (2027) or 2 digits: a 3-digit pack day
     // after a date (JAN 09 345) must survive
-    .replace(new RegExp('\\b(' + MONTHS + ')[A-Z]*\\.?\\s?\\d{1,2}\\b(,?\\s?(20\\d\\d|\\d\\d)\\b)?', 'g'), ' ')
+    .replace(new RegExp('\\b(' + MONTHS + ')[A-Z]*\\.?[\\s\\/.-]?\\d{1,2}\\b(,?[\\s\\/.-]?(20\\d\\d|\\d\\d)\\b)?', 'g'), ' ')
     .replace(/\b\d{1,2}[\/.-]\d{1,2}([\/.-]\d{2,4})?\b/g, ' ')
     .replace(/\b20\d\d\b/g, ' ')
     // a packing time like 15:05 (often printed right after the pack day: 028 15:05)
@@ -531,7 +575,7 @@ function parse(text) {
     fixed[i] = split;
     if (!t) return t;
     const digits = (t.match(/\d/g) || []).length;
-    if (t === '@TIME' || (/^P-?[0-9A-Z]{4,5}$/.test(t) && !/^P-?\d{4}$/.test(t))) return t;   // left for plantLike()
+    if (t === '@TIME' || t === '@DATE' || (/^P-?[0-9A-Z]{4,5}$/.test(t) && !/^P-?\d{4}$/.test(t))) return t;   // left for plantLike()
     const m = digits >= 2 ? t.replace(/[OQDILTZSBG]/g, c => DIGITISH[c]) : t;
     fixed[i] = split || m !== t;
     return m;
@@ -539,11 +583,12 @@ function parse(text) {
   // juls: [day, weight]. The pack day is printed right next to the plant code, before it
   // (345 P3250) or after it (P1970 174), so a day touching the plant code counts three times
   // as much as a stray number. Tokens starting with # (line numbers like #21) are skipped.
-  let plant = null, at = -1; const times = [];
+  let plant = null, at = -1; const times = [], dates = [];
   const T = [];
   for (let i = 0; i < toks.length; i++) {
     const t = toks[i];
     if (t === '@TIME') { times.push(T.length); T.push({ time: true }); continue; }
+    if (t === '@DATE') { dates.push(T.length); T.push({ date: true }); continue; }
     // a day glued to the front of the plant code: 359P-1535
     const gb = t.match(/^([0-9A-Z]{3})(P-?[0-9A-Z]{4})$/);
     if (gb && /\d/.test(gb[1])) {
@@ -566,6 +611,7 @@ function parse(text) {
   if (at >= 0 && letter(T[at + 1])) spots.add(at + 2);   // P-1173 K 326
   if (at >= 0 && letter(T[at - 1])) spots.add(at - 2);   // 326 K P-1173
   times.forEach(j => spots.add(j - 1));
+  dates.forEach(j => { spots.add(j - 1); spots.add(j + 1); });
   spots.forEach(i => {
     const x = T[i];
     if (!x || !x.other || x.other.length !== 3 || !/\d/.test(x.other)) return;
@@ -585,7 +631,7 @@ function parse(text) {
     const near = spots.has(i);
     juls.push([x.day, !(near || x.glued) ? 1 : x.guess || x.repaired ? 2 : 3]);
   });
-  return { plant, juls, printed: pr ? pr[0].replace(/\s+/g, ' ') : null, text: up.replace(/\s+/g, ' ').trim() };
+  return { plant, juls, by: printedDate(up), printed: pr ? pr[0].replace(/\s+/g, ' ') : null, text: up.replace(/\s+/g, ' ').trim() };
 }
 
 // Reads one crop at a few blur sizes and adds each pass's findings to `tally`.
@@ -613,6 +659,8 @@ async function readRegion(src, sx, sy, sw, sh, width, sizes, tally, label) {
     if (p.text.length > text.length) text = p.text;
     if (p.plant) tally.plants[p.plant] = (tally.plants[p.plant] || 0) + 1;
     tally.printed = tally.printed || p.printed;
+    if (p.by) { const d = tally.dates[p.by.key] = tally.dates[p.by.key] || { n: 0, kind: 'best', date: p.by.date, key: p.by.key };
+      d.n++; if (p.by.kind === 'sell') d.kind = 'sell'; }
     const best = {};
     p.juls.forEach(([j, wt]) => best[j] = Math.max(best[j] || 0, wt));
     for (const j in best) {
@@ -630,7 +678,7 @@ function boxed(cv, boxes) {
   (boxes || []).forEach(([x0, y0, x1, y1]) => x.strokeRect(x0, y0, x1 - x0, y1 - y0));
   return c;
 }
-const newTally = () => ({ votes: {}, hits: {}, clean: {}, frames: null, plants: {}, printed: null, text: '' });
+const newTally = () => ({ votes: {}, hits: {}, clean: {}, frames: null, plants: {}, dates: {}, printed: null, text: '' });
 // A small copy of an image region, for the diagnostic picture.
 function thumb(src, sx, sy, sw, sh) {
   const W = 480, c = document.createElement('canvas');
@@ -661,14 +709,22 @@ function plantVote(plants) {
 // as one rival, so a common mix-up has to be clearly outvoted before anything is shown.
 const oneOff = (a, b) => a !== b && [...a].filter((c, i) => c !== b[i]).length === 1;
 function decide(t, need, req = {}) {
-  const r = Object.entries(t.votes).sort((a, b) => b[1] - a[1] || score(b[0]) - score(a[0]));
+  // With a printed date most reads agree on, a day too long before it (or after it) can't be the
+  // pack day: 335 can't go with SELL BY JAN 03. If no day fits, the date is ignored.
+  let entries = Object.entries(t.votes), by = agreedDate(t.dates), dropped = [];
+  if (by) {
+    const fit = entries.filter(([j]) => fitsDate(j, by));
+    if (fit.length) { dropped = entries.filter(([j]) => !fitsDate(j, by)).map(([j]) => j); entries = fit; } else by = null;
+  }
+  const r = entries.sort((a, b) => b[1] - a[1] || score(b[0]) - score(a[0]));
   if (!r.length) return null;
   const [jul, n] = r[0];
   const second = r[1] ? r[1][1] : 0;
   const nearby = r.slice(1).filter(([j]) => oneOff(j, jul)).reduce((s, [, v]) => s + v, 0);
   const rival = Math.max(second, nearby);
   const out = { jul, n, second: rival, hits: t.hits[jul] || 0, clean: t.clean[jul] || 0,
-    frames: t.frames ? t.frames[jul] || 0 : null, plant: plantVote(t.plants), printed: t.printed, text: t.text };
+    frames: t.frames ? t.frames[jul] || 0 : null, plant: plantVote(t.plants), printed: t.printed, text: t.text,
+    by: by ? by.key + (by.kind === 'sell' ? ' sell-by' : '') + (dropped.length ? ', ruled out ' + dropped.join(' ') : '') : null };
   // a near-miss rival (one digit off, e.g. 245 vs 345) needs a bigger margin: more than 3x
   const margin = n >= 2 * second && n > 3 * nearby;
   const anchored = n >= need && margin && out.hits >= (req.hits || 2) && out.clean >= (req.clean || 0) &&
@@ -786,13 +842,16 @@ async function loop() {
         }
         for (const p in x.plants) sum.plants[p] = (sum.plants[p] || 0) + x.plants[p];
         sum.printed = x.printed || sum.printed;
+        for (const k in x.dates) { const d = sum.dates[k] = sum.dates[k] || Object.assign({}, x.dates[k], { n: 0 });
+          d.n += x.dates[k].n; if (x.dates[k].kind === 'sell') d.kind = 'sell'; }
       });
       sum.text = t.text;
       seen(t.text);
       // one read per frame here, so a stray day needs all 5 frames in the window to agree
       const d = decide(sum, 9, { hits: 3, clean: 2, frames: 2, stray: 5 });
       const last = DIAG.frames[DIAG.frames.length - 1];
-      if (last) last.tally = JSON.stringify(sum.votes) + ' passes ' + JSON.stringify(sum.hits) + ' clean ' + JSON.stringify(sum.clean) + ' frames ' + JSON.stringify(sum.frames);
+      if (last) last.tally = JSON.stringify(sum.votes) + ' passes ' + JSON.stringify(sum.hits) + ' clean ' + JSON.stringify(sum.clean) + ' frames ' + JSON.stringify(sum.frames) +
+        (Object.keys(sum.dates).length ? ' dates ' + Object.values(sum.dates).map(d => d.key + (d.kind === 'sell' ? ' sell' : '') + 'x' + d.n).join(' ') : '');
       // Shown only after a second look: the same day must pass the full test on two checks in a row.
       if (d && !d.unsure) {
         if (prevOk === d.jul) { stopLive(); accept(d); return; }
@@ -817,7 +876,7 @@ function prepareDiag() {
     (DIAG.firstRead ? '; first readable frame to answer: ' + ((performance.now() - DIAG.firstRead) / 1000).toFixed(1) + ' s' : ''));
   const r = DIAG.result;
   if (DIAG.confirmed) L.push('Confirmed by you: ' + DIAG.confirmed);
-  L.push('Result: ' + (r ? 'day ' + r.jul + ' (' + r.n + ' pts, rival ' + r.second + ', ' + r.hits + ' passes, ' + r.clean + ' clean' + (r.frames != null ? ', ' + r.frames + ' frames' : '') + ')' + (r.plant ? ', plant ' + r.plant : '') : 'none accepted'), '');
+  L.push('Result: ' + (r ? 'day ' + r.jul + ' (' + r.n + ' pts, rival ' + r.second + ', ' + r.hits + ' passes, ' + r.clean + ' clean' + (r.frames != null ? ', ' + r.frames + ' frames' : '') + ')' + (r.plant ? ', plant ' + r.plant : '') + (r.by ? ', printed date ' + r.by : '') : 'none accepted'), '');
   DIAG.frames.forEach((f, i) => {
     L.push('#' + (i + 1) + ' ' + f.label + ' at ' + f.at.toLocaleTimeString() + ' crop ' + f.rect.join(','));
     f.passes.forEach(p => L.push('  ' + p.k + ' (' + p.ms + ' ms): "' + p.raw.replace(/\s+/g, ' ') + '"  -> ' +
